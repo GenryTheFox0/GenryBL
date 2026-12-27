@@ -1,6 +1,7 @@
 """GenryBL V1 - the release for people (GitHub). A developer build (without GB_RELEASE) stays where you build it.
 
-    python tools/make_release.py
+    python tools/make_release.py             # GitHub
+    python tools/make_release.py --both      # same tested executables for Steam and GitHub
 
 1. builds the public edition (-DGB_RELEASE=ON) into build_release/ and runs its selftest
 2. stages dist/stage/GenryBL: app/ (GenryBL.exe + the Qt runtime + the Visual C++ runtime, app-local),
@@ -42,7 +43,6 @@ STAGE = os.path.join(DIST, 'stage', 'GenryBL')
 # --workshop: the installer that rides in the Steam Workshop item (tools/workshop): no copy of the 18+ patch inside -
 # in the Workshop the patch is its author's own item, GenryBL takes it from the subscription
 WORKSHOP = '--workshop' in sys.argv
-OUT = os.path.join(DIST, 'workshop_setup' if WORKSHOP else 'github')
 MAGIC = b'GENRYBL1'
 
 
@@ -132,7 +132,7 @@ def main():
     vs_shell(f'cmake -S "{ROOT}" -B "{BUILD}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGB_RELEASE=ON -DCMAKE_PREFIX_PATH="{QT}" >nul')
     # from scratch every time: ninja keeps no header dependencies for an object compiled from a console with another code
     # page (cl's localized «/showIncludes» prefix) - a changed .h then left stale objects that crashed (V2.1.2)
-    vs_shell(f'cmake --build "{BUILD}" --clean-first --target GenryBL GenryBL_Setup gb_selftest gb_cli gb_workshop')
+    vs_shell(f'cmake --build "{BUILD}" --clean-first --target GenryBL GenryBL_Setup gb_selftest gb_escu_test gb_cli gb_workshop')
     env = dict(os.environ)
     env['PATH'] = os.path.join(QT, 'bin') + os.pathsep + env['PATH']
     r = subprocess.run([os.path.join(BUILD, 'gb_selftest.exe')], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -140,6 +140,8 @@ def main():
     print('   selftest:', ' | '.join(last))
     if r.returncode != 0:
         sys.exit('selftest failed - no release')
+    # The fixture runs without Steam or a private ESCU build.
+    subprocess.check_call([os.path.join(BUILD, 'gb_escu_test.exe')], env=env)
     # the Discord status inside the game (data/presence): under the game's own Python 2.7 and under Python 3 (renpy8)
     es_python = os.path.join(ES_ROOT, 'lib', 'windows-x86_64', 'python.exe') if ES_ROOT else ''
     for py in [p for p in (es_python, sys.executable) if p and os.path.isfile(p)]:
@@ -161,6 +163,13 @@ def main():
         if g.returncode != 0:
             sys.exit('gate failed - no release')
 
+    package(WORKSHOP, env)
+    if '--both' in sys.argv:
+        package(not WORKSHOP, env)
+
+
+def package(workshop, env):
+    OUT = os.path.join(DIST, 'workshop_setup' if workshop else 'github')
     print('== stage dist/stage/GenryBL')
     shutil.rmtree(os.path.join(DIST, 'stage'), ignore_errors=True)
     app = os.path.join(STAGE, 'app')
@@ -210,11 +219,11 @@ def main():
     if len(langs) < 19:
         sys.exit(f'only {len(langs)} translations in data/i18n - no release')
     os.remove(os.path.join(data, 'i18n', '_source.json'))                              # the extractor's list, not for people
-    if not WORKSHOP:
+    if not workshop:
         copy_tree(os.path.join(ROOT, 'data', 'patch'), os.path.join(data, 'patch'))     # the 18+ patch inside (bundle_patch.py)
     copy_tree(os.path.join(ROOT, 'third_party', 'ffmpeg'), os.path.join(data, 'tools'))
     shutil.copy2(os.path.join(ROOT, 'release_files', 'ПРОЧТИ.txt'), STAGE)
-    if WORKSHOP:
+    if workshop:
         readme = os.path.join(STAGE, 'ПРОЧТИ.txt')
         text = open(readme, encoding='utf-8').read()
         old = '— он встроен,\n  подписываться не надо.'
@@ -225,8 +234,10 @@ def main():
 
     print('== pack')
     os.makedirs(OUT, exist_ok=True)
-    for f in os.listdir(OUT):
-        os.remove(os.path.join(OUT, f))
+    for f in ('GenryBL_portable.zip','GenryBL_Setup.exe','README.md','SHA256SUMS.txt'):
+        path = os.path.join(OUT, f)
+        if os.path.isfile(path):
+            os.remove(path)
     payload = os.path.join(DIST, 'payload.zip')
     with zipfile.ZipFile(payload, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for base, _, files in os.walk(STAGE):
@@ -252,11 +263,14 @@ def main():
         with open(payload, 'rb') as f:
             shutil.copyfileobj(f, out)
         out.write(struct.pack('<Q', size) + MAGIC)
-    if WORKSHOP:
+    if workshop:
         os.remove(payload)
     else:
         shutil.move(payload, os.path.join(OUT, 'GenryBL_portable.zip'))
         shutil.copy2(os.path.join(ROOT, 'release_files', 'README.md'), OUT)
+        with open(os.path.join(OUT, 'SHA256SUMS.txt'), 'w', encoding='ascii', newline='\n') as checks:
+            for name in ('GenryBL_Setup.exe', 'GenryBL_portable.zip'):
+                checks.write(sha(os.path.join(OUT, name)) + '  ' + name + '\n')
     print('== ' + os.path.relpath(OUT, ROOT).replace(os.sep, '/'))
     for f in sorted(os.listdir(OUT)):
         p = os.path.join(OUT, f)

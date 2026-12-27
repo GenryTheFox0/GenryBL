@@ -1,8 +1,26 @@
 cmake_minimum_required(VERSION 3.21)
-project(GenryBL VERSION 2.1.4 LANGUAGES CXX)
+project(GenryBL VERSION 2.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# On some localized Windows setups CMake decodes cl's UTF-8 /showIncludes
+# marker using the console code page. Ninja then records zero dependencies
+# and links stale objects when a shared struct changes. Probe the actual
+# compiler only for the corrupted marker, never hardcode translated text.
+if(MSVC AND CMAKE_GENERATOR MATCHES "^Ninja" AND CMAKE_CL_SHOWINCLUDES_PREFIX MATCHES "[╨╤]")
+    set(_gb_probe "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/gb_showincludes")
+    file(WRITE "${_gb_probe}.h" "// include marker\n")
+    file(WRITE "${_gb_probe}.cpp" "#include \"gb_showincludes.h\"\n")
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /nologo /showIncludes /Zs "${_gb_probe}.cpp"
+                    OUTPUT_VARIABLE _gb_out ERROR_VARIABLE _gb_out RESULT_VARIABLE _gb_rc ENCODING UTF-8)
+    if(_gb_rc EQUAL 0 AND _gb_out MATCHES "([^\r\n]+:)[ \t]+[A-Za-z]:[^\r\n]*gb_showincludes\\.h")
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "${CMAKE_MATCH_1}")
+        set(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX "${CMAKE_MATCH_1}")
+    else()
+        message(FATAL_ERROR "Cannot detect the MSVC include marker. Reconfigure in a UTF-8 console.")
+    endif()
+endif()
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Multimedia Concurrent Network ShaderTools)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -25,6 +43,8 @@ endif()
 # ---- core: compiler, ES assets, preview, builder (no UI) ----
 add_library(gb_core STATIC
     src/core/Text.cpp
+    src/core/AudioPath.cpp
+    src/core/RpyImport.cpp
     src/core/Py.cpp
     src/core/Pickle.cpp
     src/core/Rpa.cpp
@@ -57,6 +77,11 @@ qt_add_executable(gb_selftest tools/selftest.cpp)
 set_target_properties(gb_selftest PROPERTIES WIN32_EXECUTABLE OFF)
 target_link_libraries(gb_selftest PRIVATE gb_core)
 target_compile_definitions(gb_selftest PRIVATE GB_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+qt_add_executable(gb_escu_test EXCLUDE_FROM_ALL tools/escu_selftest.cpp src/app/EscuClient.cpp src/app/EscuClient.h)
+set_target_properties(gb_escu_test PROPERTIES WIN32_EXECUTABLE OFF)
+target_include_directories(gb_escu_test PRIVATE src/app)
+target_link_libraries(gb_escu_test PRIVATE Qt6::Core)
 
 qt_add_executable(gb_cli tools/gb_cli.cpp)
 set_target_properties(gb_cli PROPERTIES WIN32_EXECUTABLE OFF)
@@ -100,6 +125,8 @@ qt_add_qml_module(GenryBL
         qml/ChoiceDialog.qml
         qml/ModTitleDialog.qml
         qml/ExportDialog.qml
+        qml/EscuPanel.qml
+        qml/EscuDemo.qml
         qml/HistoryDialog.qml
         qml/StoryMap.qml
         qml/ModFilesDialog.qml
@@ -127,6 +154,7 @@ qt_add_qml_module(GenryBL
         qml/DarkCheck.qml
     SOURCES
         src/app/Engine.h src/app/Engine.cpp
+        src/app/EscuClient.h src/app/EscuClient.cpp
         src/app/I18n.h src/app/I18n.cpp
         src/app/Images.h src/app/Images.cpp
         src/app/Highlighter.h src/app/Highlighter.cpp

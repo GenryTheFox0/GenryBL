@@ -1,4 +1,7 @@
+#include "AudioPath.h"
+#include "RpyImport.h"
 #include "Engine.h"
+#include "EscuClient.h"
 #include "Tr.h"
 #include "CrashCatcher.h"
 #include "Screenplay.h"
@@ -148,6 +151,8 @@ Engine::Engine(QObject* parent)
     , m_settings(QCoreApplication::applicationDirPath() + QStringLiteral("/../work/settings.ini"), QSettings::IniFormat)
 {
     s_instance = this;
+    m_escu = new EscuClient(&m_settings, this);
+    connect(m_escu, &EscuClient::busyChanged, this, &Engine::uploadingChanged);
     m_previewHud = m_settings.value(QStringLiteral("previewHud"), QStringLiteral("true")).toString() != QLatin1String("false");
     QDir d(QCoreApplication::applicationDirPath());
     for (int i = 0; i < 4 && m_root.isEmpty(); ++i) {
@@ -305,6 +310,7 @@ CompileOptions Engine::options() const
     for (auto it = m_es.sounds.begin(); it != m_es.sounds.end(); ++it) o.esSounds.insert(it.key());
     for (auto it = m_es.ambience.begin(); it != m_es.ambience.end(); ++it) o.esAmbience.insert(it.key());
     o.audioKinds = audioKinds();
+    if (!m_current.isEmpty()) o.audioFiles = projectAudioFiles(assetsDir(m_current));
     return o;
 }
 
@@ -900,12 +906,13 @@ QHash<QString, QString> Engine::audioKinds() const
                                                   {U("звукфайл"), QStringLiteral("sfx")}, {QStringLiteral("soundfile"), QStringLiteral("sfx")},
                                                   {U("атмосфера"), QStringLiteral("ambience")}, {QStringLiteral("ambience"), QStringLiteral("ambience")},
                                                   {U("озвучкафайл"), QStringLiteral("voice")}, {QStringLiteral("voicefile"), QStringLiteral("voice")}};
-    static const QRegularExpression use(QStringLiteral("^\\s*(\\S+)\\s+audio/([^\\s|]+)"));
-    static const QRegularExpression voiced(QStringLiteral("\\|\\s*audio/([^\\s|]+)\\s*\\|"));
     for (const QString& line : loadStory(m_current).split(QLatin1Char('\n'))) {
-        const auto m = use.match(line);
-        if (m.hasMatch() && byCommand.contains(m.captured(1).toLower())) kinds.insert(m.captured(2), byCommand.value(m.captured(1).toLower()));
-        else if (const auto v = voiced.match(line); v.hasMatch()) kinds.insert(v.captured(1), QStringLiteral("voice"));
+        const QString s = line.trimmed();
+        const QString word = firstWord(s).toLower();
+        const bool voice = normalizeCommand(word) == QLatin1String("voicedsay");
+        if (!voice && !byCommand.contains(word)) continue;
+        const QString rel = parseAudioPath(voice ? s.section(QLatin1Char('|'), 1, 1) : s.mid(word.size())).file;
+        if (rel.startsWith(QLatin1String("audio/"))) kinds.insert(rel.mid(6), voice ? QStringLiteral("voice") : byCommand.value(word));
     }
     // what a file was imported as wins over a guess from the story
     const QJsonObject o = QJsonDocument::fromJson(readFile(projectDir(m_current) + QStringLiteral("/audio_kinds.json"))).object();
@@ -927,8 +934,12 @@ QVariantList Engine::customAudio(const QString& kind, const QString& command) co
     QVariantList out;
     if (m_current.isEmpty()) return out;
     const QHash<QString, QString> kinds = audioKinds();
-    for (const QString& f : QDir(assetsDir(m_current) + QStringLiteral("/audio")).entryList({QStringLiteral("*.ogg"), QStringLiteral("*.mp3"),
-                                                                                            QStringLiteral("*.wav"), QStringLiteral("*.opus")}, QDir::Files)) {
+    QStringList paths = projectAudioFiles(assetsDir(m_current)).values();
+    paths.sort(Qt::CaseInsensitive);
+    static const QSet<QString> formats{"ogg", "mp3", "wav", "opus", "flac"};
+    for (const QString& rel : paths) {
+        const QString f = rel.mid(6);
+        if (!formats.contains(QFileInfo(f).suffix().toLower())) continue;
         const QString k = kinds.value(f);
         if (!k.isEmpty() && k != kind) continue;
         out << QVariantMap{{QStringLiteral("word"), f}, {QStringLiteral("path"), QStringLiteral("audio/") + f},
@@ -952,9 +963,8 @@ QVariantList Engine::lint(const QString& text) const
     ctx.es = &m_es;
     const auto custom = m_renderer.customImages();
     for (auto it = custom.begin(); it != custom.end(); ++it) ctx.customImages.insert(it.key());
-    if (!m_current.isEmpty())
-        for (const QString& f : QDir(assetsDir(m_current) + QStringLiteral("/audio")).entryList(QDir::Files)) ctx.customAudio.insert(QStringLiteral("audio/") + f);
     ctx.opt = options();
+    ctx.customAudio = ctx.opt.audioFiles;
     QVariantList out;
     for (const LintIssue& i : lintStory(text, ctx)) out << issueMap(i);
     if (!m_current.isEmpty()) {
@@ -1286,7 +1296,7 @@ QString Engine::previewUrl(const QString& text, int line, const QString& extra, 
 
 QVariantMap Engine::cinemaRoute(const QString& text, const QVariantList& route, int seed)
 {
-    m_cinema.load(text, &m_es);
+    m_cinema.load(text, &m_es, options());
     m_cinema.setSeed(quint32(seed));
     m_cinema.setBlind(!route.isEmpty());
     CinemaStop st = m_cinema.start(1);
@@ -1305,7 +1315,7 @@ QVariantMap Engine::cinemaRoute(const QString& text, const QVariantList& route, 
 
 QVariantMap Engine::cinemaStart(const QString& text, int line)
 {
-    m_cinema.load(text, &m_es);
+    m_cinema.load(text, &m_es, options());
     m_cinema.setSeed(0);
     return cinemaMap(m_cinema.start(line));
 }
@@ -1314,11 +1324,10 @@ QVariantMap Engine::cinemaNext(int option) { return cinemaMap(m_cinema.next(opti
 
 QVariantMap Engine::cinemaReplay(const QString& text, int line, const QVariantList& inputs)
 {
-    m_cinema.load(text, &m_es);
+    m_cinema.load(text, &m_es, options());
     CinemaStop st = m_cinema.start(line);
     int used = 0;
     // every line walked past, for the cinema's «история» (the game's left leaf): who, what, how many steps to get back there
-    static const QRegularExpression tags(QStringLiteral("\\{[^}]*\\}"));
     QVariantList log;
     for (const QVariant& in : inputs) {
         if (st.kind == CinemaStop::End) break;
@@ -1326,8 +1335,7 @@ QVariantMap Engine::cinemaReplay(const QString& text, int line, const QVariantLi
         // a pick that is not there any more (the option was deleted): the replay stops at that choice
         if (st.kind == CinemaStop::Choice && arg >= int(st.options.size())) break;
         if ((st.kind == CinemaStop::Say || st.kind == CinemaStop::Note) && !st.scene.text.isEmpty()) {
-            QString t = st.scene.text;
-            t.remove(tags);
+            const QString t = cinemaSpeech(st.scene.text).text;
             log << QVariantMap{{QStringLiteral("speaker"), st.scene.speakerName}, {QStringLiteral("color"), st.scene.speakerColor},
                                {QStringLiteral("text"), t}, {QStringLiteral("n"), used}};
         }
@@ -1382,9 +1390,11 @@ QVariantMap Engine::cinemaMap(const CinemaStop& c)
     const QVariantMap animMap = anim.total > 0 ? QVariantMap{{QStringLiteral("frames"), qBound(4, int(std::lround(anim.total * 24)), 30)},
                                                              {QStringLiteral("seconds"), anim.total}}
                                                : QVariantMap{};
-    static const QRegularExpression tags(QStringLiteral("\\{[^}]*\\}"));
-    QString text = st.text;
-    text.remove(tags);
+    const CinemaSpeech speech = cinemaSpeech(st.text);
+    const QString& text = speech.text;
+    QVariantList waits;
+    for (const auto& w : speech.waits)
+        waits << QVariantMap{{QStringLiteral("offset"), w.offset}, {QStringLiteral("ms"), w.milliseconds}};
     auto url = [this](const QString& path) { return path.isEmpty() ? QString() : audioUrl(path); };
     QVariantList sounds, popups;
     for (const QString& s : c.sounds) if (!url(s).isEmpty()) sounds << url(s);
@@ -1400,7 +1410,7 @@ QVariantMap Engine::cinemaMap(const CinemaStop& c)
     return {{QStringLiteral("kind"), QString::fromLatin1(kinds[c.kind])}, {QStringLiteral("line"), c.line},
             {QStringLiteral("frame"), QStringLiteral("image://gb/cine/%1").arg(key)},
             {QStringLiteral("speaker"), st.speakerName}, {QStringLiteral("color"), st.speakerColor}, {QStringLiteral("text"), text},
-            {QStringLiteral("typed"), typed}, {QStringLiteral("whatColor"), st.whatColor.isEmpty() ? QStringLiteral("#ffdd7d") : st.whatColor},
+            {QStringLiteral("waits"), waits}, {QStringLiteral("typed"), typed}, {QStringLiteral("whatColor"), st.whatColor.isEmpty() ? QStringLiteral("#ffdd7d") : st.whatColor},
             {QStringLiteral("options"), c.options}, {QStringLiteral("optionOk"), ok}, {QStringLiteral("optionHints"), c.optionHints},
             {QStringLiteral("seconds"), c.seconds},
             {QStringLiteral("music"), url(c.music)}, {QStringLiteral("musicKey"), c.music},
@@ -1983,6 +1993,46 @@ QVariantList Engine::searchProjects(const QString& query, bool caseSensitive, co
         }
     }
     return out;
+}
+
+QString Engine::importRpy(const QUrl& file)
+{
+    if (!file.isLocalFile() || m_busy) return {};
+    const QString source = file.toLocalFile();
+    const auto parsed = readRpy(source);
+    if (!parsed.error.isEmpty()) { emit toast(parsed.error, 2); return {}; }
+    const QString name = parsed.name.isEmpty() ? gbTr("Мой мод") : parsed.name;
+    const QString base = slug(name, QStringLiteral("mod"), false).left(48);
+    QString id = base;
+    for (int n=2; QFileInfo::exists(projectDir(id)) || (!m_es.esRoot().isEmpty() &&
+             QFileInfo::exists(m_es.esRoot()+"/game/mods/genry_"+id)); ++n) id=base+"_"+QString::number(n);
+    const auto fail = [this] {
+        emit toast(gbTr("Не удалось создать проект. Проверь место на диске и доступ к папке модов. Исходник не изменён."),2);
+        return QString();
+    };
+    const QString parent=m_root+"/projects";
+    if(!QDir().mkpath(parent))return fail();
+    QTemporaryDir tmp(parent+"/_rpy_XXXXXX");
+    if(!tmp.isValid())return fail();
+    const QString story=QStringLiteral("@mod_id genry_%1\n@mod_name %2\n\n").arg(id,name)+parsed.story;
+    const auto meta=QJsonObject{{"name",name},{"created",QDateTime::currentDateTime().toString(Qt::ISODate)}};
+    if(!writeFile(tmp.filePath("project.json"),QJsonDocument(meta).toJson())||
+       !writeFile(tmp.filePath("story.txt"),story.toUtf8())||
+       !QDir().mkpath(tmp.filePath("assets/audio")) || !QDir().mkpath(tmp.filePath("assets/images")) ||
+       !QDir().mkpath(tmp.filePath("import")) || !QFile::copy(source,tmp.filePath("import/original.rpy.txt")))return fail();
+    if(!parsed.warnings.isEmpty() && !writeFile(tmp.filePath("import/review.txt"),parsed.warnings.join('\n').toUtf8()))return fail();
+    for(auto it=parsed.assets.cbegin();it!=parsed.assets.cend();++it) {
+        const auto dest=tmp.filePath("assets/"+it.key());
+        if (!QDir().mkpath(QFileInfo(dest).absolutePath()) || !QFile::copy(it.value(),dest)) return fail();
+    }
+    if(!QDir().rename(tmp.path(),projectDir(id)))return fail();
+    tmp.setAutoRemove(false);
+    refreshProjects();
+    emit toast(parsed.warnings.isEmpty()
+        ? gbTr("Готово! Команд в сценарии — %1, своих файлов — %2.").arg(parsed.statements).arg(parsed.assets.size())
+        : gbTr("Импортировано команд — %1. Проверь отмеченные строки (%2) в сценарии и в import/review.txt.")
+              .arg(parsed.statements).arg(parsed.warnings.size()), !parsed.warnings.isEmpty() ? 1 : 0);
+    return id;
 }
 
 QString Engine::createProject(const QString& name, bool example)
@@ -2675,7 +2725,7 @@ void Engine::exportMod(const QString& id, const QString& storyText, const QStrin
     auto log = [this](const QString& s) { QMetaObject::invokeMethod(this, [this, s] { setBusy(true, s); }, Qt::QueuedConnection); };
     struct Result { bool ok = false; QString message, path, modId; };
     auto* w = new QFutureWatcher<Result>(this);
-    connect(w, &QFutureWatcher<Result>::finished, this, [this, w, id, workshop] {
+    connect(w, &QFutureWatcher<Result>::finished, this, [this, w, id, workshop, text] {
         const Result r = w->result();
         w->deleteLater();
         setBusy(false);
@@ -2688,6 +2738,7 @@ void Engine::exportMod(const QString& id, const QString& storyText, const QStrin
                            .scaled(640, 640, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
                 shot.save(r.path + QStringLiteral("/preview.jpg"), "JPG", 88);
             }
+            writePublishPassport(id, text);
         }
         emit exportFinished(r.ok, r.message, r.path);
         if (r.ok) revealFile(workshop ? r.path + QStringLiteral("/mods") : r.path);
@@ -2728,7 +2779,7 @@ void Engine::exportMod(const QString& id, const QString& storyText, const QStrin
         if (workshop) {
             res.path = base + QString::fromUtf8("/Мастерская/") + r.meta.modId;
             if (!build::exportWorkshopFolder(r.modDir, r.meta.modId, r.meta.modName, res.path, &err)) { res.message = err; return res; }
-            res.message = gbTr("Папка для Мастерской готова: там mods, обложка preview.jpg и «КАК_ВЫЛОЖИТЬ.txt»");
+            res.message = gbTr("Папка для Мастерской готова: в ней только мод и обложка preview.jpg, рядом лежит «КАК_ВЫЛОЖИТЬ.txt»");
         } else {
             res.path = base + QString::fromUtf8("/Экспорт/") + r.meta.modId + QStringLiteral("_pc.zip");
             if (!build::exportZip(r.modDir, r.meta.modId, r.meta.modName, res.path, &err)) { res.message = err; return res; }
@@ -2824,10 +2875,94 @@ QVariantMap Engine::workshopInfo(const QString& id, const QString& storyText) co
             {QStringLiteral("steam"), !steamDll(m_es.esRoot()).isEmpty()}};
 }
 
+QString Engine::writePublishPassport(const QString& id, const QString& storyText)
+{
+    const QVariantMap info = workshopInfo(id, storyText);
+    const ModMeta meta = parseMeta(pySplitLines(stripBom(storyText)), nullptr, options());
+    const QString folder = info.value(QStringLiteral("folder")).toString();
+    if (!info.value(QStringLiteral("ready")).toBool()) return QString();
+    qint64 bytes = 0;
+    int files = 0;
+    for (QDirIterator it(folder + QStringLiteral("/mods/") + meta.modId, QDir::Files, QDirIterator::Subdirectories); it.hasNext();) {
+        it.next();
+        bytes += it.fileInfo().size();
+        ++files;
+    }
+    const QString item = info.value(QStringLiteral("item")).toString().isEmpty() ? info.value(QStringLiteral("escuItem")).toString()
+                                                                                 : info.value(QStringLiteral("item")).toString();
+    const auto native = [](const QString& p) { return p.isEmpty() ? QString() : QDir::toNativeSeparators(p); };
+#ifdef GB_RELEASE
+    const QString flavor = QStringLiteral("public");
+#else
+    const QString flavor = QStringLiteral("developer");
+#endif
+    const QJsonObject passport{
+        {QStringLiteral("format"), QStringLiteral("genrybl-publish/1")},
+        {QStringLiteral("generator"), QJsonObject{{QStringLiteral("name"), QStringLiteral("GenryBL")},
+                                                  {QStringLiteral("version"), version()},
+                                                  {QStringLiteral("build"), flavor}}},
+        {QStringLiteral("game"), QJsonObject{{QStringLiteral("appId"), 331470}, {QStringLiteral("name"), QStringLiteral("Everlasting Summer")}}},
+        // what ESCU calls the main folder: it holds mods\<modId> (and preview.jpg)
+        {QStringLiteral("contentFolder"), native(folder)},
+        {QStringLiteral("modFolder"), native(folder + QStringLiteral("/mods/") + meta.modId)},
+        {QStringLiteral("modId"), meta.modId},
+        {QStringLiteral("title"), info.value(QStringLiteral("title")).toString()},
+        {QStringLiteral("preview"), native(info.value(QStringLiteral("preview")).toString())},
+        // the item when GenryBL knows it (put up before from here or through ESCU): update it, not a second one
+        {QStringLiteral("workshopItem"), item},
+        {QStringLiteral("language"), QStringLiteral("ru")},
+        {QStringLiteral("suggested"), QJsonObject{{QStringLiteral("description"), info.value(QStringLiteral("desc")).toString()},
+                                                  {QStringLiteral("tags"), QJsonArray::fromStringList(info.value(QStringLiteral("tags")).toStringList())}}},
+        // the export already stopped on any of these: the game's own lint, a .rpyc next to every .rpy, every file in place
+        {QStringLiteral("checked"), QJsonObject{{QStringLiteral("gameLint"), true}, {QStringLiteral("rpycComplete"), true},
+                                                {QStringLiteral("missingFiles"), 0},
+                                                {QStringLiteral("at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}}},
+        {QStringLiteral("files"), files},
+        {QStringLiteral("bytes"), bytes},
+        {QStringLiteral("resultFile"), native(exportDir() + QString::fromUtf8("/Мастерская/") + meta.modId + QStringLiteral(".publish.result.json"))}};
+    const QString path = exportDir() + QString::fromUtf8("/Мастерская/") + meta.modId + QStringLiteral(".publish.json");
+    if (!writeFile(path, QJsonDocument(passport).toJson(QJsonDocument::Indented))) return QString();
+    return path;
+}
+
+bool Engine::uploading() const { return m_upload || (m_escu && m_escu->busy()); }
+
+QObject* Engine::escu() const { return m_escu; }
+
+bool Engine::prepareEscu(const QString& id, const QString& storyText)
+{
+    if (uploading() || m_busy || id.isEmpty() || id.contains('/') || id.contains('\\') || id=="." || id=="..") return false;
+    auto info = workshopInfo(id, storyText);
+    const auto path = projectDir(id) + "/project.json";
+    const auto project = QJsonDocument::fromJson(readFile(path)).object();
+    if (!info.value("ready").toBool() || !QFileInfo(path).isFile()) return false;
+    // The automatic blurb from the classic uploader is not an author's description.
+    info["description"] = project["workshopDesc"].toString();
+    info["modId"] = parseMeta(pySplitLines(stripBom(storyText)),nullptr,options()).modId;
+    m_escu->prepare(info, path, m_es.esRoot());
+    return true;
+}
+
+bool Engine::prepareEscuDemo(const QString& folder)
+{
+    const auto base = QFileInfo(folder).absoluteFilePath();
+    if (!QDir(base + "/mods").exists() || uploading()) return false;
+    // A copied October sample may mention another PC. Use the actual folder
+    // and only the human-readable fields of the optional adjacent file.
+    const auto document=QJsonDocument::fromJson(readFile(base+".publish.json")).object();
+    const auto suggestion=document["suggested"].toObject();
+    const auto cover=base+"/preview.jpg";
+    const QVariantMap entry{{"folder",base},{"title",document["title"].toString(QFileInfo(base).fileName())},
+            {"description",suggestion["description"].toString()},{"tags",suggestion["tags"].toArray().toVariantList()},
+            {"preview",QFileInfo(cover).isFile()?cover:QString()}};
+    m_escu->prepare(entry,{},m_es.esRoot(),true);
+    return true;
+}
+
 void Engine::publishWorkshop(const QString& id, const QString& storyText, const QString& itemGiven, const QString& title, const QString& desc,
                              int visibility, const QString& note, const QStringList& tags)
 {
-    if (m_upload) { emit workshopFinished(false, QString(), gbTr("Загрузка в Steam уже идёт"), false); return; }
+    if (uploading()) { emit workshopFinished(false, QString(), gbTr("Загрузка в Steam уже идёт"), false); return; }
     const QVariantMap info = workshopInfo(id, storyText);
     const QString modId = parseMeta(pySplitLines(stripBom(storyText)), nullptr, options()).modId;
     auto fail = [this](const QString& m) { emit workshopFinished(false, QString(), m, false); };
@@ -2871,11 +3006,9 @@ void Engine::publishWorkshop(const QString& id, const QString& storyText, const 
     const QString item = given.isEmpty() ? info.value(QStringLiteral("item")).toString() : given;
     if (!item.isEmpty()) args << QStringLiteral("--item") << item;
     args << QStringLiteral("--tags") << tags.join(QLatin1Char(','));
-    if (!given.isEmpty()) {                          // an item given by link is this project's from now on: no double next time
-        const QString pp = projectDir(id) + QStringLiteral("/project.json");
-        QJsonObject pj = QJsonDocument::fromJson(readFile(pp)).object();
-        pj.insert(QStringLiteral("workshopItem"), given);
-        writeFile(pp, QJsonDocument(pj).toJson(QJsonDocument::Indented));
+    if ((!itemGiven.trimmed().isEmpty() && given.isEmpty()) || (!item.isEmpty() && !EscuClient::validItem(item))) {
+        fail(gbTr("Проверь номер предмета Мастерской. Нужна ссылка на мод или его ID."));
+        return;
     }
     if (visibility >= 0) args << QStringLiteral("--visibility") << QString::number(visibility);
     auto* p = new QProcess(this);
@@ -2905,20 +3038,29 @@ void Engine::publishWorkshop(const QString& id, const QString& storyText, const 
                 static const char* const stages[] = {"wait", "config", "content", "upload", "preview", "commit"};
                 emit workshopProgress(QString::fromLatin1(stages[qBound(0, st, 5)]), total > 0 ? done / total : 0);
             } else if (head == QLatin1String("DONE")) {
-                (*state)[QStringLiteral("done")] = true;
+                const QString confirmed=l.section(QLatin1Char(' '), 1, 1);
+                (*state)[QStringLiteral("done")] = EscuClient::validItem(confirmed) && (*state)[QStringLiteral("item")].toString()==confirmed;
             } else if (head == QLatin1String("ERROR")) {
                 (*state)[QStringLiteral("error")] = l.section(QLatin1Char(' '), 1);
             }
         }
     });
-    connect(p, &QProcess::finished, this, [this, p, state](int code) {
+    connect(p, &QProcess::finished, this, [this, p, state, id](int code, QProcess::ExitStatus exit) {
         p->deleteLater();
         m_upload = nullptr;
         emit uploadingChanged();
         const QString it = (*state)[QStringLiteral("item")].toString();
         const bool legal = (*state)[QStringLiteral("legal")].toBool();
-        if (code == 0 && (*state)[QStringLiteral("done")].toBool()) {
-            emit workshopFinished(true, it, gbTr("Мод в Мастерской Steam"), legal);
+        if (exit==QProcess::NormalExit && code == 0 && (*state)[QStringLiteral("done")].toBool()) {
+            // A pasted link becomes the project's ID only once Steam has accepted that update.
+            const QString pp = projectDir(id) + QStringLiteral("/project.json");
+            QJsonObject pj = QJsonDocument::fromJson(readFile(pp)).object();
+            bool valid=!pj.isEmpty();
+            pj.insert(QStringLiteral("workshopItem"),it);
+            pj.remove(QStringLiteral("escuPending"));
+            const bool saved=valid && writeFile(pp,QJsonDocument(pj).toJson(QJsonDocument::Indented));
+            emit workshopFinished(true, it, saved ? gbTr("Мод в Мастерской Steam") :
+                gbTr("Мод загружен, но не удалось записать ID в проект. Сохрани номер %1.").arg(it), legal);
             return;
         }
         const QString err = (*state)[QStringLiteral("error")].toString();

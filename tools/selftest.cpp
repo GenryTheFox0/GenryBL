@@ -6,6 +6,8 @@
 //   [6] screenplay   «пиши как сценарий»: play lines -> commands, pasted text -> story
 //   [7] wardrobe     workshop outfits on ES bodies: resolve, 18+ only for grown-ups, compile, lint, preview
 //   [8] cinema       «кино-режим»: the route the game takes (choices, «если», calls, timers, _next scenes)
+#include "AudioPath.h"
+#include "RpyImport.h"
 #include "Builder.h"
 #include "Cinema.h"
 #include "Compiler.h"
@@ -802,10 +804,15 @@ static void testForms()
               !ph3.contains(QStringLiteral("genry_ph_photos + [(u\"bg ext_beach_day\", u\"Забудь\")]")) && orphanIndent(ph3).isEmpty(),
           "V1 Телефон 3.0: push banner, one-time photo, replies inside the phone, feed comments, home screen, generated pictures + avatars");
     CompileState mst;
+    const auto hidden=compileLine(QString::fromUtf8("убратьвсех"), QStringLiteral("genry_m"),mst,v1);
+    check(!hidden.contains("    hide genry") && !hidden.contains("    hide scar") && hidden.contains("    hide us"), "hide-all on stock game");
+    compileLine(QStringLiteral("show genry neutral"),QStringLiteral("genry_m"),mst,v1);
+    check(compileLine(QString::fromUtf8("убратьвсех"),QStringLiteral("genry_m"),mst,v1).contains("    hide genry"),"hide-all keeps active optional character");
     const QString mp = compileLine(QString::fromUtf8("карта square: square @sl, beach: beach"), QStringLiteral("genry_m"), mst, v1).join(QLatin1Char('\n'));
     check(mp.contains(QStringLiteral("(\"square\", \"genry_m__square\", \"mods/genry_m/genry/chibi/sl.png\", u\"")) &&
               mp.contains(QStringLiteral("(\"beach\", \"genry_m__beach\", None, u\"")) &&
-              mp.contains(QStringLiteral("    call screen genry_camp_map(_genry_map)\n    jump expression _return[1]")) &&
+              mp.contains(QStringLiteral("    call screen genry_camp_map([(\"square\",")) &&
+              mp.contains(QStringLiteral("])\n    jump expression _return[1]")) && !mp.contains("_genry_map") &&
               !mp.contains(QStringLiteral("set_zone")),
           "V1 map: our own map screen with the mod's own faces (old: ES's map - dead from «Моды», no icons in the Steam build)");
     {
@@ -816,7 +823,8 @@ static void testForms()
         check(tp.contains(QStringLiteral("(\"square\", \"genry_m__a\", \"mods/genry_m/genry/chibi/sl.png\"")) &&
                   tp.contains(QStringLiteral("(\"beach\", \"genry_m__b\", \"mods/genry_m/genry/chibi/dv.png\"")) &&
                   tp.contains(QStringLiteral("genry_m__map_seen.get(\"square,beach\", [])")) &&
-                  tp.contains(QStringLiteral("    if not _genry_map:\n        jump genry_m__c")) &&
+                  tp.contains("if not genry_map_available([") && tp.contains("call screen genry_camp_map(genry_map_available([") &&
+                  tp.contains(QStringLiteral(")):\n        jump genry_m__c")) &&
                   tp.contains(QStringLiteral("genry_m__map_seen.setdefault(\"square,beach\", []).append(_return[0])")),
               "карта обход: visited places go out, «готово» when all are visited; «площадь», «@Славя» understood");
         const QString full = compileText(QString::fromUtf8("@mod_id genry_m\n: start\nкарта обход площадь: a, пляж: b, готово: c\n: a\nтекст а\nпереход start\n"
@@ -1902,7 +1910,8 @@ static void testKeyframes()
     check(sb.sprites.size() == 1 && sb.sprites[0].image == QStringLiteral("sl smile pioneer") && qAbs(sb.sprites[0].xpos - 0.4) < 1e-9,
           "ключ by the tag alone keeps the face: " + (sb.sprites.isEmpty() ? QString() : sb.sprites[0].image));
     const QString kb = compileLine(QString::fromUtf8("ключ sl | x 0.4 | время 0.5"), QStringLiteral("m"), st, v1).join(QLatin1Char('\n'));
-    check(kb.startsWith(QStringLiteral("    show sl:\n")) && kb.endsWith(QStringLiteral("        ease 0.50 xpos 0.40 xanchor 0.5")), "ключ by the tag alone compiles to «show sl:»\n" + kb);
+    check(kb.contains("renpy.get_attributes(\"sl\")") && !kb.contains("show sl:") &&
+          st.keyTransforms.join('\n').contains("ease 0.50 xpos 0.40 xanchor 0.5"), "Motion uses the displayed face instead of an opening title card");
     const SceneState sr = sceneAt(QString::fromUtf8("@mod_id m\n: start\nпоказать sl smile pioneer left\nключ sl smile pioneer | поворот 20\n"
                                                     "показать sl smile pioneer right\nконецигры\n"), 5);
     check(sr.sprites.size() == 1 && sr.sprites[0].rotate == 0.0, "a new place resets the turn as it resets the size");
@@ -2068,6 +2077,110 @@ static void testSavesAndProse()
           "the stamp: a perforated edge round a picture");
 }
 
+static void testRpyImport()
+{
+    QTemporaryDir tmp;
+    check(tmp.isValid(),"temporary source folder");
+    if(!tmp.isValid()) return;
+    auto put=[&](QString rel, const QByteArray& b) {
+        const auto path=tmp.filePath(rel);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        if(!f.open(QIODevice::WriteOnly)||f.write(b)!=b.size())return QString();
+        return path;
+    };
+    put("images/picture.png","image");
+    put("audio/The loop.ogg","sound");
+    put("outside.ogg","not to copy");
+    const auto sample=QByteArray("\xef\xbb\xbf")+R"SRC(# sample
+image campus = "images/picture.png"
+label start:
+    scene bg ext_square_day with dissolve
+    show us smile pioneer at left
+    play music "audio/The loop.ogg" fadein 1
+    us "На площади{w=1} тихо. #1" # ignored
+    menu:
+        "Идти":
+            jump lake
+        "Остаться":
+            "Жду."
+            return
+label lake:
+    pause 0.5
+    hide us
+    "Готово."
+    python:
+        print("not run")
+        "do not show"
+    $ dangerous()
+    play sound "../outside.ogg"
+    return
+)SRC";
+    const auto name=put("История.rpy",sample);
+    const auto imp=readRpy(name);
+    check(imp.error.isEmpty()&&imp.story.contains("Ульяна: На площади{w=1} тихо. #1")&&
+          imp.story.contains("показать us smile pioneer left none")&&imp.story.contains("фон ext_square_day dissolve"),
+          "UTF-8 BOM, stage and dialogue");
+    check(imp.story.contains("выбор\n- Идти\n    переход lake\n- Остаться")&&imp.story.contains("конецвыбора")&&
+          imp.story.contains("пауза 0.5"),"menu and labels are editable");
+    check(imp.assets.size()==2&&imp.assets.contains("images/campus.png")&&imp.assets.contains("audio/The loop.ogg")&&
+          imp.warnings.size()==3&&readAll(name)==sample,"only referenced local assets, original untouched");
+    const QString compiled=compileText("@mod_id genry_imp\n"+imp.story);
+    check(compiled.contains("show us smile pioneer at left")&&compiled.contains("jump genry_imp__lake")&&
+          !compiled.contains("dangerous()")&&!compiled.contains("do not show")&&!compiled.contains("../outside.ogg"),
+          "unsupported code and unsafe paths excluded from export");
+    check(!readRpy(put("story.rpyc",sample)).error.isEmpty()&&!readRpy(put("bad.rpy",QByteArray("abc\0xyz",7))).error.isEmpty()&&
+          !readRpy(put("notext.rpy","python:\n    print(1)\n")).error.isEmpty(),"reject compiled, binary and script-only files");
+    check(!readRpy(put("invalid.rpy",QByteArray("\xff")+"label start:\n    \"Hello\"")).error.isEmpty(),"reject broken encoding");
+}
+
+static void testWorkshopReports()
+{
+    out << "[21] Workshop reports: sound names, actor motion, waits and replay\n";
+    const QString file = QString::fromUtf8("audio/Мои шумы/шаги  1.ogg");
+    const QSet<QString> files{file, "audio/The loop.ogg", "audio/sun/1.ogg", "audio/other/1.ogg"};
+    const auto quoted = parseAudioPath(QString::fromUtf8("\"assets\\audio\\Мои шумы\\шаги  1.OGG\" fadein 1.5 loop | стрим=sunny_day"), files);
+    check(quoted.file == file && quoted.options == "fadein 1.5 loop" && quoted.extra.contains("sunny_day"), "quoted nested audio + stream alternative");
+    check(parseAudioPath("audio/The loop.ogg noloop").file == "audio/The loop.ogg", "loop in a file name stays");
+    check(parseAudioPath("1.ogg", files).file == "1.ogg" && parseAudioPath("The loop.ogg", files).file == "audio/The loop.ogg", "ambiguous bare audio never guessed");
+    const QString sound = QString::fromUtf8("@mod_id genry_test\n: start\nмузыкафайл \"audio/The loop.ogg\" fadein 1 loop | стрим=sunny_day\n"
+                                           "звукфайл \"audio\\Мои шумы\\шаги  1.ogg\"\nозвучкафайл 'audio/The loop.ogg'\nтекст Раз{w=1}два{w}три\nконецигры\n");
+    LintContext ctx;
+    ctx.customAudio = ctx.opt.audioFiles = files;
+    const auto found = lintStory(sound, ctx);
+    bool missing = false;
+    for (const auto& issue : found) if (issue.msg.contains(QString::fromUtf8("нет в проекте"))) missing = true;
+    check(!missing, "the story checker reads whole paths with spaces");
+    bool realMissing = false;
+    for (const auto& issue : lintStory(sound + QString::fromUtf8("звукфайл audio/missing file.ogg\n"), ctx))
+        if (issue.msg.contains("missing file.ogg")) realMissing = true;
+    check(realMissing, "a genuinely missing audio file still gets a warning");
+    QString compiled = compileText(sound, ctx.opt);
+    check(compiled.contains("play music \"mods/genry_test/audio/The loop.ogg\" fadein 1 loop") &&
+          compiled.contains("play sound \"mods/genry_test/" + file + "\"") &&
+          compiled.contains("play sound \"mods/genry_test/audio/The loop.ogg\"") && compiled.contains("{w=1}"), "full audio paths and timed waits in export");
+    ctx.opt.audioKinds.insert("The loop.ogg", "sfx");
+    check(rightAudioKind("musicfile \"audio/The loop.ogg\" fadein 3", ctx.opt) == QString::fromUtf8("звукфайл audio/The loop.ogg"),
+          "file stays intact when the command changes");
+    const auto speech = cinemaSpeech(QString::fromUtf8("{i}Стой!{/i}{w=0.5} Что?{w}{{w}"));
+    check(speech.text == QString::fromUtf8("Стой! Что?{w}") && speech.waits.size() == 2 &&
+          speech.waits[0].offset == 5 && speech.waits[0].milliseconds == 500 &&
+          speech.waits[1].offset == 10 && speech.waits[1].milliseconds == -1, "timed and manual waits are invisible and keep their positions");
+    Cinema cin;
+    cin.load(sound, nullptr);
+    const auto first = cin.start(1);
+    check(first.music == "audio/The loop.ogg" && first.sounds.contains(file), "cinema hears the exact paths");
+    cin.load(QString::fromUtf8("@mod_id genry_test\n: start\nтекст Первая\nпереход two\n: two\nтекст Вторая\nконецигры\n"), nullptr);
+    check(cin.start(6).scene.text == QString::fromUtf8("Вторая") && cin.start(1).scene.text == QString::fromUtf8("Первая"), "restarting a later scene returns to the beginning");
+    for (const char* actor : {"us", "sl", "un", "dv", "mi"}) {
+        const QString tag = QString::fromLatin1(actor);
+        const QString result = compileText(QStringLiteral("@mod_id genry_test\n: start\nshow %1 smile pioneer center\nkeyframe %1 | x 0.30 | time 1\n"
+                                                          "show %1 normal pioneer\nkeyframe %1 | y 0.1\n").arg(tag));
+        check(!result.contains("show " + tag + ":") && result.count("renpy.get_attributes(\"" + tag + "\")") == 2 &&
+              result.count("transform genry_test__genry_move_") == 2, "motion after a face change for " + tag);
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -2094,6 +2207,8 @@ int main(int argc, char** argv)
     testShippedHidden();
     testKeyframes();
     testSavesAndProse();
+    testWorkshopReports();
+    testRpyImport();
     out << "\nRESULT: " << g_ok << " passed, " << g_fail << " failed\n";
     return g_fail ? 1 : 0;
 }

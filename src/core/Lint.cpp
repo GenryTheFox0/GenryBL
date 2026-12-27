@@ -1,3 +1,4 @@
+#include "AudioPath.h"
 #include "Lint.h"
 #include "Tr.h"
 #include "EsAssets.h"
@@ -705,7 +706,7 @@ QVector<LintIssue> lintStory(const QString& text, const LintContext& ctx)
             continue;
         }
         if (cmd == QLatin1String("musicfile") || cmd == QLatin1String("soundfile") || cmd == QLatin1String("voicefile")) {
-            const QString p = w.value(0);
+            const QString p = parseAudioPath(rest, ctx.customAudio).file;
             if (!p.isEmpty() && !p.startsWith(QLatin1String("mods/")) && !ctx.customAudio.contains(p))
                 add(ln, LintIssue::Warning, gbTr("Файла «%1» нет в проекте — добавь его во вкладке «Звук»").arg(p));
             continue;

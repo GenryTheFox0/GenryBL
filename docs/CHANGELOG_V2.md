@@ -1,5 +1,7 @@
 # Что нового в GenryBL V2
 
+**[V2.2.0 — из Блокнота в «Бесконечное лето»](V2.2.0.md)** · [Импорт .rpy](import.md) · [ESCU](escu_integration.md)
+
 [← Вики](README.md)
 
 Всё, что появилось и починилось после V1.0.5 (V2.0 и V2.1), — каждое изменение и каждый фикс. Коротко — в [README](https://github.com/GenryTheFox0/GenryBL#что-нового-в-v20),

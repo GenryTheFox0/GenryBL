@@ -11,6 +11,7 @@
 //                                                  the lab, every command form, the mod menu in every style with every
 //                                                  particle…) installed as mods at once and checked by the game itself -
 //                                                  each screen built, each python name, the game's lint. Exit 1 = broken.
+#include "AudioPath.h"
 #include "Builder.h"
 #include "Cinema.h"
 #include "Fuzz.h"
@@ -210,6 +211,7 @@ int main(int argc, char** argv)
         for (auto it = es.sounds.begin(); it != es.sounds.end(); ++it) opt.esSounds.insert(it.key());
         for (auto it = es.ambience.begin(); it != es.ambience.end(); ++it) opt.esAmbience.insert(it.key());
     }
+    if (!gate && !opt.legacy) opt.audioFiles = projectAudioFiles(QFileInfo(a.value(2)).absolutePath() + "/assets");
     const QString cmd = a[1];
     // the workshop wardrobe (workshop outfits on ES bodies): compile/lint/preview know its sprites
     static Library wlib;
@@ -346,6 +348,7 @@ int main(int argc, char** argv)
     if (cmd == "check") {
         LintContext ctx;
         ctx.es = &es;
+        ctx.customAudio = opt.audioFiles;
         ctx.opt = opt;
         const QVector<LintIssue> issues = lintStory(story, ctx);
         static const char* lv[] = {"info", "WARN", "ERROR"};

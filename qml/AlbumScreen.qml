@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import GenryBL
 
 // "Мои моды" = the ES save/load album (images/gui/save_load/load_bg.jpg): every mod is
@@ -175,6 +176,61 @@ Item {
             }
         }
         MouseArea { id: centerArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Sfx.click(); album.center() } }
+    }
+
+    FileDialog {
+        id: rpyPicker
+        title: qsTr("Открыть сценарий Ren’Py")
+        nameFilters: [qsTr("Сценарии Ren’Py (*.rpy)"), qsTr("Все файлы (*)")]
+        onAccepted: album.importScript(selectedFile)
+    }
+    function importScript(url) {
+        const id = Engine.importRpy(url)
+        if (id) album.open(id)
+    }
+    Rectangle {
+        id: importButton
+        x: 788; y: 950
+        width: Math.min(364, Math.max(252, importLabel.implicitWidth + 58)); height: 62
+        radius: 8
+        color: importHover.containsMouse ? "#e5f1ae" : "#f1e7c8"
+        border.width: 2; border.color: "#b69560"
+        Text {
+            id: importLabel
+            anchors.centerIn: parent
+            width: parent.width - 22
+            text: qsTr("Открыть .rpy")
+            color: Theme.ink; font.family: Theme.riffic; font.pixelSize: 26; font.bold: true
+            horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+        }
+        MouseArea {
+            id: importHover
+            anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+            onClicked: rpyPicker.open()
+        }
+        ToolTip.visible: importHover.containsMouse
+        ToolTip.text: qsTr("Создать новый мод из сценария Ren’Py. Исходный файл останется на месте.")
+    }
+    DropArea {
+        anchors.fill: parent
+        onEntered: (drag) => {
+            drag.accepted = drag.hasUrls && drag.urls.length === 1 && /\.rpyc?$/i.test(drag.urls[0].toString())
+        }
+        onDropped: (drop) => {
+            if (drop.hasUrls && drop.urls.length === 1) {
+                drop.acceptProposedAction()
+                album.importScript(drop.urls[0])
+            }
+        }
+        Rectangle {
+            visible: parent.containsDrag
+            anchors.fill: parent; color: "#be102219"
+            Text {
+                anchors.centerIn: parent
+                text: qsTr("Отпусти файл, чтобы создать новый мод")
+                color: "#f1e7c8"; font.family: Theme.riffic; font.pixelSize: 42
+            }
+        }
     }
 
     // ES-style "Назад"

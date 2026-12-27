@@ -764,6 +764,9 @@ static const char* const kV1Map = R"rpy(
 # его не проходит), а другие моды (7ДЛ) вешаются на тот же слой - там карта не нажималась. Открытые места
 # жёлтые, под мышкой - подсвечены и подписаны, мордочка героини покачивается рядом с подписью места.
 init python:
+    def genry_map_available(places, visited):
+        return [place for place in places if place[0] not in visited]
+
     def genry_map_pic(kind):
         genry_p = getattr(store, "map_pics", None)
         if isinstance(genry_p, dict) and genry_p.get(kind) and renpy.loadable(genry_p[kind]):

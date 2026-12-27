@@ -19,6 +19,7 @@
 #include <QObject>
 #include <QSettings>
 #include <QTimer>
+#include <QUrl>
 #include <QVariant>
 #include <QtQml/qqmlregistration.h>
 
@@ -27,6 +28,7 @@
 
 class QJSEngine;
 class QProcess;
+class EscuClient;
 class QNetworkAccessManager;
 class QQmlEngine;
 namespace gb { class DiscordPresence; }
@@ -40,6 +42,7 @@ class Engine : public QObject {
     Q_PROPERTY(QString startupError READ startupError NOTIFY readyChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool uploading READ uploading NOTIFY uploadingChanged)
+    Q_PROPERTY(QObject* escu READ escu CONSTANT)
     // ---- Discord (src/app/Hub.cpp): what I do in GenryBL, and the status inside the game itself
     Q_PROPERTY(bool discordOn READ discordOn NOTIFY discordChanged)
     Q_PROPERTY(bool discordHide READ discordHide NOTIFY discordChanged)
@@ -152,7 +155,7 @@ public:
     QString appRoot() const { return m_root; }
     QString esRoot() const { return m_es.esRoot(); }
     QString esRenpy() const { return m_es.esRoot().isEmpty() ? QString() : gb::build::esRenpyVersion(m_es.esRoot()); }
-    QString version() const { return QStringLiteral("V2.1.4"); }
+    QString version() const { return QStringLiteral("V2.2.0"); }
 
     // ---- story tools ----
     Q_INVOKABLE QString compile(const QString& text) const;
@@ -212,6 +215,7 @@ public:
 
     // ---- projects ----
     Q_INVOKABLE void refreshProjects();
+    Q_INVOKABLE QString importRpy(const QUrl& file);
     Q_INVOKABLE QString createProject(const QString& name, bool example = false);   // example: the Славя / Алиса sample
     Q_INVOKABLE bool openProject(const QString& id);
     Q_INVOKABLE QString loadStory(const QString& id) const;
@@ -327,12 +331,17 @@ public:
     // title, desc, tags (what the story shows: its characters, «Variative» / «Linear»), ready (the Workshop folder is
     // exported), folder, preview, steam (the game's Steam library is there)}
     Q_INVOKABLE QVariantMap workshopInfo(const QString& id, const QString& storyText) const;
+    // ESCU handles its own UI, visibility, localizations and Steam upload.
+    QObject* escu() const;
+    Q_INVOKABLE bool prepareEscu(const QString& id, const QString& storyText);
+    Q_INVOKABLE bool prepareEscuDemo(const QString& folder);
     // the exported folder goes up: visibility -1 = leave as it is, 0 public, 1 friends, 2 only me, 3 by link ->
     // workshopProgress(stage, share) … workshopFinished(ok, item, message, legal)
     // item: "" = this project's own (or a new one), else that item (a link or its number); tags: the Workshop's own
+    QString writePublishPassport(const QString& id, const QString& storyText);
     Q_INVOKABLE void publishWorkshop(const QString& id, const QString& storyText, const QString& item, const QString& title,
                                      const QString& desc, int visibility, const QString& note, const QStringList& tags);
-    bool uploading() const { return m_upload != nullptr; }
+    bool uploading() const;
 
     // ---- «Бесконечное лето» - the Center (src/app/Hub.cpp)
     bool discordOn() const;
@@ -496,6 +505,7 @@ private:
     QString saveProjectImage(const QImage& img, const QString& kind, const QString& name);   // assets/images/<name>.png
     gb::Renderer m_renderer;
     mutable QSettings m_settings;
+    EscuClient* m_escu = nullptr;
     QMutex m_sceneMx;
     QHash<int, gb::SceneState> m_scenes;
     QHash<int, gb::SceneState> m_cineScenes;          // the cinema's frames: a live cinema re-walks on every edit

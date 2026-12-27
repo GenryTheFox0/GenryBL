@@ -25,6 +25,12 @@ Rectangle {
     function copy() { area.copy() }
     function paste() { area.paste() }
     function selectAll() { area.selectAll() }
+    function insertAtCaret(t) {
+        const pos = area.cursorPosition
+        area.insert(pos, t)
+        area.cursorPosition = pos + t.length
+        area.forceActiveFocus()
+    }
     readonly property bool hasSelection: area.selectionStart !== area.selectionEnd
     signal replaced(int count)
 

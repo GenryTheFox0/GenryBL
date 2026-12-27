@@ -213,6 +213,14 @@ Popup {
                         required property string look
                         required property string pos
                         function focusText() { lineText.forceActiveFocus() }
+                        function insertWait() {
+                            const pos = lineText.cursorPosition
+                            lineText.insert(pos, "{w=1}")
+                            rows.setProperty(row.index, "text", lineText.text)
+                            lineText.cursorPosition = pos + 5
+                            dd.refresh()
+                            focusText()
+                        }
                         width: list.width - 12
                         height: 94
                         radius: 10
@@ -448,6 +456,16 @@ Popup {
                     Layout.fillWidth: true
                     spacing: 8
                     PillButton { dark: true; text: qsTr("＋ Реплика"); onClicked: dd.addRow(true) }
+                    PillButton {
+                        dark: true
+                        text: qsTr("Пауза 1 с")
+                        onClicked: {
+                            list.positionViewAtIndex(dd.current, ListView.Contain)
+                            Qt.callLater(() => { const it = list.itemAtIndex(dd.current); if (it) it.insertWait() })
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Вставить паузу в месте курсора. Для другой длительности измени число в {w=1}.")
+                    }
                     PillButton { dark: true; text: qsTr("♪ Озвучка пачкой…"); enabled: !Engine.busy; onClicked: bulkDialog.open() }
                     Text {
                         Layout.fillWidth: true

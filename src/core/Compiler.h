@@ -35,6 +35,7 @@ struct CompileOptions {
     // written with «музыка» as a sound, «музыка audio/x.ogg» as the project's file (rightAudioKind).
     QSet<QString> esMusic, esSounds, esAmbience;
     QHash<QString, QString> audioKinds;
+    QSet<QString> audioFiles;
 };
 
 // Per-story state the old builder threaded through compile_line.
@@ -66,6 +67,8 @@ struct CompileState {
     // V2.1.4: tag -> the other names it is on screen as («полныйрост dv» = show dv … as genry_fullheight_…):
     // «убрать dv» and a plain «показать dv» take those away too
     QHash<QString, QStringList> spriteAliases;
+    // Render motion against the image actually showing on this story branch.
+    QStringList keyTransforms;
 };
 
 // V2.1.4: a font file the game itself ships in game/fonts (every player has it); any other «es:fonts/…» lay loose in the

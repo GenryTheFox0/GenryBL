@@ -44,10 +44,10 @@ Popup {
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(parent.width - 60, 980)
-    height: Math.min(parent.height - 50, state_ === "publish" ? 900 : 620)
+    height: Math.min(parent.height - 50, state_ === "publish" ? 900 : state_ === "escu" ? 780 : 620)
     modal: true
     padding: 0
-    closePolicy: state_ === "working" || state_ === "uploading" ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: state_ === "working" || state_ === "uploading" || Engine.uploading ? Popup.NoAutoClose : Popup.CloseOnEscape
 
     function openFor(id, text) {
         autoPublish = false
@@ -63,6 +63,16 @@ Popup {
         ex.kind = kind
         state_ = "working"
         Engine.exportMod(projectId, storyText, kind)
+    }
+    function startEscu(automatic) {
+        if (Engine.prepareEscu(projectId,storyText)) {
+            if (automatic && Engine.escu.state.classic && !Engine.escu.state.uncertain) {
+                startPublish()
+                return
+            }
+            state_ = "escu"
+            escuPanel.setup()
+        } else message=qsTr("Сначала собери папку мода для Мастерской.")
     }
     function startPublish() {
         ws = Engine.workshopInfo(projectId, storyText)
@@ -99,7 +109,7 @@ Popup {
             ex.message = message
             ex.path = path
             ex.state_ = ok ? "done" : "failed"
-            if (ok && ex.autoPublish && ex.kind === "workshop") ex.startPublish()
+            if (ok && ex.autoPublish && ex.kind === "workshop") ex.startEscu(true)
         }
         function onWorkshopProgress(stage, share) { ex.upStage = stage; ex.upShare = share }
         function onWorkshopFinished(ok, item, message, legal) {
@@ -148,9 +158,9 @@ Popup {
 
         RowLayout {
             Layout.fillWidth: true
-            InkText { text: qsTr("Экспорт мода"); size: 32; color: Theme.gold }
+            InkText { text: ex.state_ === "escu" ? qsTr("Мастерская Steam") : qsTr("Экспорт мода"); size: 32; color: Theme.gold }
             Item { Layout.fillWidth: true }
-            PillButton { dark: true; text: "✕"; enabled: ex.state_ !== "working" && ex.state_ !== "uploading"; onClicked: ex.close() }
+            PillButton { dark: true; text: "✕"; enabled: !Engine.uploading && ex.state_ !== "working" && ex.state_ !== "uploading"; onClicked: ex.close() }
         }
         Text {
             Layout.fillWidth: true
@@ -177,7 +187,7 @@ Popup {
                 title: qsTr("Папка для Мастерской")
                 kind: "workshop"
                 body: qsTr("Папка mods\\<мод> с .rpyc и обложка preview.jpg из первого кадра мода. ") +
-                      qsTr("Потом одна кнопка «⇪ Выложить в Steam» — и мод в Мастерской, без загрузчика игры.")
+                      qsTr("Потом «Опубликовать через загрузчик игры» — папка, обложка и название уже на месте, остаются теги и описание.")
             }
             Way {
                 title: qsTr("Андроид")
@@ -224,8 +234,17 @@ Popup {
                 spacing: 10
                 visible: ex.state_ !== "working"
                 PillButton {
+                    objectName: "publishViaUploader"
                     visible: ex.state_ === "done" && ex.kind === "workshop"
                     accent: true
+                    text: qsTr("Открыть загрузчик игры")
+                    onClicked: ex.startEscu()
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Официальный загрузчик Мастерской из самой игры: папка, обложка и название передаются, теги, описание и доступность выбираешь там")
+                }
+                PillButton {
+                    visible: ex.state_ === "done" && ex.kind === "workshop"
+                    dark: true
                     text: qsTr("⇪ Выложить в Steam")
                     onClicked: ex.startPublish()
                     ToolTip.visible: hovered
@@ -235,6 +254,14 @@ Popup {
                 PillButton { dark: true; text: ex.state_ === "failed" ? qsTr("Назад") : qsTr("Ещё экспорт"); onClicked: ex.state_ = "choose" }
                 PillButton { dark: true; text: qsTr("Закрыть"); onClicked: ex.close() }
             }
+        }
+
+        EscuPanel {
+            id: escuPanel
+            visible: ex.state_ === "escu"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            onBack: ex.state_ = "done"
         }
 
         // ---- «⇪ Выложить в Steam»: the form

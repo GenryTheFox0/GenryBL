@@ -1,3 +1,4 @@
+#include "AudioPath.h"
 #include "Builder.h"
 #include "Tr.h"
 #include "EsAssets.h"
@@ -381,7 +382,9 @@ BuildReport install(const BuildEnv& env, const QString& storyText, const Compile
     }
     say(log, QStringLiteral("Компилирую %1…").arg(modId));
     QString cerr;
-    const QString rpy = compileStory(rep.meta, body, opt, customImages(env.assetsDir, modId), &cerr);
+    CompileOptions actual = opt;
+    if (!opt.legacy) actual.audioFiles = projectAudioFiles(env.assetsDir);
+    const QString rpy = compileStory(rep.meta, body, actual, customImages(env.assetsDir, modId), &cerr);
     if (!cerr.isEmpty()) {
         rep.error = cerr;
         return rep;
@@ -1198,14 +1201,16 @@ bool exportWorkshopFolder(const QString& modDir, const QString& modId, const QSt
         if (err) *err = QStringLiteral("нет .rpyc для: %1 — Мастерская такой мод не примет").arg(noRpyc.join(QStringLiteral(", ")));
         return false;
     }
-    QFile how(dest + QString::fromUtf8("/КАК_ВЫЛОЖИТЬ.txt"));
+    // the how-to sits beside the folder, never in it: what goes up to the Workshop is the mod and its cover, nothing else
+    QFile::remove(dest + QString::fromUtf8("/КАК_ВЫЛОЖИТЬ.txt"));
+    QFile how(dest + QString::fromUtf8(" — КАК_ВЫЛОЖИТЬ.txt"));
     if (how.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         how.write(QString::fromUtf8(
                       "%1 — папка для Мастерской Steam\n\n"
                       "1. Открой загрузчик самой игры: <папка игры>\\game\\mods\\ES_Content_Uploader.exe\n"
                       "   (Steam должен быть запущен под твоим аккаунтом, VPN лучше выключить).\n"
                       "2. «Перейти к списку предметов» → создай новый предмет.\n"
-                      "3. Основная папка — ЭТА папка (в ней лежит mods). Обложка подхватится сама из preview.jpg.\n"
+                      "3. Основная папка — папка рядом с этим файлом (в ней лежит mods). Обложка подхватится сама из preview.jpg.\n"
                       "4. Название, описание, теги — как хочешь. «Загрузить без исходников» НЕ ставь.\n"
                       "5. Сначала доступность «По ссылке», проверь сам (подпишись, запусти), потом — «Публичный».\n\n"
                       "Не держи копию мода в game\\mods, если подписан на него в Мастерской: одинаковые метки — игра упадёт.\n")

@@ -28,6 +28,8 @@ def version():
 
 
 def es_root():
+    if os.environ.get('GENRYBL_ES'):
+        return os.path.abspath(os.environ['GENRYBL_ES'])
     for line in open(os.path.join(ROOT, 'work', 'settings.ini'), encoding='utf-8', errors='replace'):
         if line.startswith('esRoot='):
             return line.split('=', 1)[1].strip()
@@ -39,9 +41,14 @@ def main():
     if not os.path.isfile(setup):
         sys.exit('no ' + setup + ' - run tools/make_release.py --workshop first')
     game_mod = os.path.join(es_root(), 'game', 'mods', MOD)
+    if os.path.lexists(game_mod):
+        sys.exit('a local mod already exists, leaving it untouched: ' + game_mod)
     env = dict(os.environ)
     env['PATH'] = os.path.join(QT, 'bin') + os.pathsep + env['PATH']
-    cli = os.path.join(ROOT, 'build', 'gb_cli.exe')
+    env['GENRYBL_ES'] = es_root()
+    cli = os.path.join(ROOT, 'build_release', 'gb_cli.exe')
+    if not os.path.isfile(cli):
+        sys.exit('run make_release.py --workshop or --both first')
     out = subprocess.run([cli, 'lint', os.path.join(ROOT, 'projects', MOD, 'story.txt')], env=env,
                          capture_output=True, text=True, encoding='utf-8', errors='replace')
     print(out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr)
@@ -64,7 +71,7 @@ def main():
         size = sum(os.path.getsize(os.path.join(d, n)) for d, _, fs in os.walk(ITEM) for n in fs)
         print('== ' + os.path.relpath(ITEM, ROOT).replace(os.sep, '/') + f'  {version()}  {size / 1048576:.1f} MB')
     finally:
-        if os.path.isdir(game_mod):
+        if os.path.isfile(os.path.join(game_mod, '.genrybl_owner')) and not os.path.islink(game_mod):
             shutil.rmtree(game_mod)          # never leave a local copy next to the subscribed item
 
 

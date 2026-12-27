@@ -98,7 +98,15 @@ int main(int argc, char** argv)
     const int bootGrabMs = bootTest && args.size() > bootAt + 2 ? args[bootAt + 2].toInt() : 0;
 
     Engine& engine = *Engine::boot();
-    engine.setShotMode(shot || (bootTest && bootGrabMs <= 0));  // [ms]: the start for real - music, Discord (mute them in that root)
+    // GenryBL.exe --publish-passport <project> <out.txt>: the passport for the game's uploader from the project's
+    // ready Workshop folder (Документы\GenryBL\Мастерская\<mod>.publish.json), its path to <out.txt>, no window
+    if (const int passAt = int(args.indexOf(QStringLiteral("--publish-passport"))); passAt > 0 && args.size() > passAt + 2) {
+        const QString path = engine.writePublishPassport(args[passAt + 1], engine.loadStory(args[passAt + 1]));
+        QFile out(args[passAt + 2]);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(path.toUtf8());
+        return path.isEmpty() ? 4 : 0;
+    }
+    engine.setShotMode(shot || args.contains("--escu-demo") || (bootTest && bootGrabMs <= 0));  // [ms]: the start for real - music, Discord (mute them in that root)
     if (!engine.appRoot().isEmpty()) {
         QDir().mkpath(engine.appRoot() + QStringLiteral("/work"));
         const QString logPath = engine.appRoot() + QStringLiteral("/work/genrybl.log");
@@ -126,7 +134,17 @@ int main(int argc, char** argv)
     QObject::connect(&qml, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(3); }, Qt::QueuedConnection);
     // a new language in «Инструменты»: every qsTr() in the window is re-read at once
     QObject::connect(&engine, &Engine::languageChanged, &qml, [&qml] { qml.retranslate(); });
-    qml.loadFromModule("GenryBL", "Main");
+    const int demoAt = int(args.indexOf(QStringLiteral("--escu-demo")));
+    // Developer self-check. Exercise the same import method as the file picker.
+#ifndef GB_RELEASE
+    if (shot && args[shotAt+1]=="projects-import" && args.size()>shotAt+3) {
+        if (engine.importRpy(QUrl::fromLocalFile(args[shotAt+3])).isEmpty()) return 8;
+    }
+#endif
+    if (demoAt > 0) {
+        if (demoAt+1 >= args.size() || !engine.prepareEscuDemo(args[demoAt+1])) return 7;
+        qml.loadFromModule("GenryBL", "EscuDemo");
+    } else qml.loadFromModule("GenryBL", "Main");
     if (qml.rootObjects().isEmpty()) { qCritical("start: the window's QML did not load"); return 3; }
     qInfo("start: window loaded at %lld ms", g_since.elapsed());
 

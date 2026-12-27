@@ -5,6 +5,7 @@ import GenryBL
 
 ApplicationWindow {
     id: win
+    onClosing: event => { if (Engine.uploading) event.accepted=false }
     width: 1600
     height: 900
     // a 1920x1080 laptop at 150 % Windows zoom leaves ~1280x688 for a window: the old 1180x700 minimum stuck out
@@ -73,7 +74,7 @@ ApplicationWindow {
             const p = Engine.projects.length ? Engine.projects[0].id : Engine.createProject("Проверка")
             openEditor(p, false)
         } else {
-            const screens = { "projects": "mods", "gallery": "gallery", "settings": "settings", "center": "center" }
+            const screens = { "projects": "mods", "projects-import": "mods", "gallery": "gallery", "settings": "settings", "center": "center" }
             stack.push(launcherComp, { intro: shotPage === "" || shotPage === "launcher" || shotPage === "boot-flow", startScreen: screens[shotPage] || "" })
         }
     }
@@ -89,13 +90,14 @@ ApplicationWindow {
     Component {
         id: launcherComp
         Launcher {
+            width: win.width; height: win.height
             onOpenEditor: (id) => win.openEditor(id)
             onPlayProject: (id) => { Engine.openProject(id); Engine.play(id, Engine.loadStory(id), 1) }
         }
     }
     Component {
         id: editorComp
-        Editor { objectName: "editor"; onBack: win.openLauncher("mods"); onOpenOther: (id, line, find) => win.openEditor(id, true, line, find) }
+        Editor { width: win.width; height: win.height; objectName: "editor"; onBack: win.openLauncher("mods"); onOpenOther: (id, line, find) => win.openEditor(id, true, line, find) }
     }
 
     StackView {

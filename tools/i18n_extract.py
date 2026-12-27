@@ -30,7 +30,7 @@ def qml_strings():
 
 def cpp_strings():
     out = set()
-    rx = re.compile(r'(?:gbTr|translate\("GenryBL",\s*)\(?"((?:[^"\\]|\\.)*)"')
+    rx = re.compile(r'(?:(?:gbTr|\btr)\(|translate\("GenryBL",\s*)"((?:[^"\\]|\\.)*)"')
     for f in glob.glob(os.path.join(ROOT, 'src', '**', '*.*'), recursive=True):
         if not f.endswith(('.cpp', '.h', '.inc')):
             continue

@@ -97,6 +97,7 @@ Item {
             infoTabs.currentIndex = 0
             code.gotoLine(6)
         })
+        if (shotPage === "editor-wait-test") Qt.callLater(() => waitCheck.begin())
         if (shotPage === "editor-dialogue-import") Qt.callLater(() => {
             dialogue.openFor(code.text, code.currentLine)
             dialogue.importUrls(shotArg.split("|").map(p => "file:///" + p))
@@ -109,6 +110,35 @@ Item {
         if (startLine > 0) Qt.callLater(() => { code.gotoLine(startLine); if (startFind) code.openFindWith(startFind, false) })
         Engine.presence("edit", projectId, code.currentLine)
         refreshPreview()
+    }
+
+    // --shot editor-wait-test runs the actual buttons and timers in the preview.
+    Timer {
+        id: waitCheck
+        property int step: 0
+        property double since: 0
+        interval: 25
+        repeat: true
+        function begin() {
+            cinemaView.begin(": start\nтекст Раз{w=0.4}два{w}три\nпереход end\n: end\nтекст Потом\nконецигры", 5)
+            if (cinemaView.stop.text !== "Потом") console.error("SPEECH FAIL late start")
+            cinemaView.restart()
+            start()
+        }
+        onTriggered: {
+            if (step === 0 && cinemaView.held) {
+                if (cinemaView.shown !== 3 || cinemaView.startLine !== 1) console.error("SPEECH FAIL first hold")
+                since = Date.now()
+                ++step
+            } else if (step === 1 && cinemaView.held && cinemaView.waitIndex === 2) {
+                if (cinemaView.shown !== 6 || Date.now()-since < 350) console.error("SPEECH FAIL second hold")
+                cinemaView.advance()
+                ++step
+            } else if (step === 2 && !cinemaView.typing) {
+                stop()
+                console.info(cinemaView.shown === 9 && cinemaView.stop.text === "Раздватри" ? "SPEECH PASS" : "SPEECH FAIL text")
+            }
+        }
     }
 
     function refreshPreview() {
@@ -238,7 +268,10 @@ Item {
         keyFrame(boxOf("dv"), { y: 0, zoom: 1, rotate: 0, alpha: 1, flip: false }, false)
         ok("«Сбросить» says the old values back", code.lineText(6) === "ключ dv | x 0.30 | масштаб 1.00 | поворот 0 | время " + keySeconds, code.lineText(6))
         const rpy = Engine.compile(code.text)
-        ok("the game gets an ATL block", rpy.indexOf("    show dv:") >= 0 && rpy.indexOf("ease 0.60 xpos 0.30 xanchor 0.5 zoom 1.50 rotate 15.0") >= 0, rpy.substring(0, 400))
+        ok("motion reuses the visible character and a named ATL transform",
+           !rpy.includes("    show dv:") && rpy.includes('renpy.get_attributes("dv")') &&
+           rpy.includes("transform genry_keys__genry_move_") &&
+           rpy.includes("ease 0.60 xpos 0.30 xanchor 0.5 zoom 1.50 rotate 15.0"), rpy.slice(-500))
         // V2.1.2 the right click «Это текст / Это команда» on a line that opens with a command word
         code.setText("@mod_id genry_keys\n: start\n    Звук шагов приближался.\nмузыка everlasting_summer\n")
         code.gotoLine(3)
@@ -346,9 +379,9 @@ Item {
     }
     function save() { Engine.saveStory(projectId, code.text) }
     function gotoStoryLine(n) { code.gotoLine(n) }
-    function play() { Engine.play(projectId, code.text, code.currentLine) }
+    function play(beginning) { Engine.play(projectId, code.text, beginning ? 1 : code.currentLine) }
     // «кино-режим»: the mod plays in the constructor from the cursor line (above the first scene: from the start)
-    function cinema() { ed.save(); cinemaView.begin(code.text, code.currentLine) }
+    function cinema(beginning) { ed.save(); cinemaView.begin(code.text, beginning ? 1 : code.currentLine) }
     function stepLine(dir) {
         const lines = code.text.split("\n")
         let n = code.currentLine
@@ -383,6 +416,8 @@ Item {
 
     Shortcut { sequences: [StandardKey.Save]; onActivated: { ed.save(); Engine.toast(qsTr("Сохранено"), 0) } }
     Shortcut { sequence: "F5"; onActivated: ed.play() }
+    Shortcut { sequence: "Shift+F5"; enabled: !Engine.busy && !cinemaView.opened; onActivated: ed.play(true) }
+    Shortcut { sequence: "Shift+F6"; enabled: !cinemaView.opened; onActivated: ed.cinema(true) }
     Shortcut { sequence: "F6"; enabled: !cinemaView.opened; onActivated: ed.cinema() }
     Shortcut { sequence: "Ctrl+D"; enabled: !dialogue.opened; onActivated: dialogue.openFor(code.text, code.currentLine) }
     Shortcut { sequence: "Ctrl+E"; enabled: !cmdForm.opened; onActivated: ed.editLine() }
@@ -523,6 +558,14 @@ Item {
         }
         MenuSeparator { visible: !!ed.lineRole.word; height: visible ? implicitHeight : 0 }
         Menu {
+            title: qsTr("Пауза в реплике")
+            width: 234
+            MenuItem { text: qsTr("Полсекунды"); onTriggered: code.insertAtCaret("{w=0.5}") }
+            MenuItem { text: qsTr("1 секунда"); onTriggered: code.insertAtCaret("{w=1}") }
+            MenuItem { text: qsTr("2 секунды"); onTriggered: code.insertAtCaret("{w=2}") }
+            MenuItem { text: qsTr("До щелчка"); onTriggered: code.insertAtCaret("{w}") }
+        }
+        Menu {
             id: trMenu
             width: 380
             title: qsTr("Эффект перехода")
@@ -582,6 +625,12 @@ Item {
                 onObjectAdded: (index, object) => keyMenu.insertItem(index, object)
                 onObjectRemoved: (index, object) => keyMenu.removeItem(object)
             }
+        }
+        Menu {
+            title: qsTr("Запуск с начала")
+            width: 322
+            MenuItem { text: qsTr("Кино с начала     Shift+F6"); onTriggered: ed.cinema(true) }
+            MenuItem { text: qsTr("Играть с начала     Shift+F5"); enabled: !Engine.busy; onTriggered: ed.play(true) }
         }
         MenuItem { text: qsTr("Добавить строку…"); onTriggered: { ed.lineScenes = Engine.sceneNames(code.text); lineMenu.popup() } }
         MenuSeparator {}
@@ -866,7 +915,7 @@ Item {
                 text: qsTr("▶ Кино  F6")
                 onClicked: ed.cinema()
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("Кино-режим: мод играет прямо тут, как в игре — печать текста, музыка, выборы по веткам, без загрузки БЛ (F6)")
+                ToolTip.text: qsTr("Смотреть с курсора (F6) или с начала истории (Shift+F6)")
             }
             // the big one
             AbstractButton {
@@ -896,7 +945,7 @@ Item {
                     Text { text: "F5"; color: "#2e4a16"; font.family: Theme.mono; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
                 }
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("Собрать мод и открыть Бесконечное лето прямо в сцене под курсором")
+                ToolTip.text: qsTr("Открыть в игре сцену под курсором (F5) или весь мод с начала (Shift+F5)")
             }
         }
     }

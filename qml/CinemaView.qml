@@ -56,7 +56,37 @@ Popup {
     property int animStep: 40
     property var pendingFade: null
     readonly property real sc: frame.width / 1920
-    readonly property bool typing: !!stop.typed && shown < (stop.text || "").length
+    property int waitIndex: 0
+    property bool held: false
+    readonly property bool typing: !!stop.typed && (held || shown < (stop.text || "").length || waitIndex < (stop.waits || []).length)
+    function finishTyping() {
+        holdTimer.stop()
+        held = false
+        waitIndex = (stop.waits || []).length
+        shown = (stop.text || "").length
+        typer.stop()
+        if (auto || skipping) readTimer.restart()
+    }
+    function resumeSpeech() {
+        holdTimer.stop()
+        held = false
+        typer.restart()
+    }
+    function typeStep() {
+        if (skipping) { finishTyping(); return }
+        const wait = (stop.waits || [])[waitIndex]
+        if (wait && wait.offset <= shown) {
+            ++waitIndex
+            if (wait.ms === 0) return
+            typer.stop()
+            held = true
+            if (wait.ms > 0) { holdTimer.interval = wait.ms; holdTimer.restart() }
+            return
+        }
+        if (shown >= (stop.text || "").length) { finishTyping(); return }
+        const lead = stop.text.charCodeAt(shown)
+        shown += lead >= 0xd800 && lead <= 0xdbff && shown + 1 < stop.text.length ? 2 : 1
+    }
     readonly property bool waitsClick: stop.kind === "say" || stop.kind === "note"
 
     function begin(text, line) {
@@ -94,7 +124,14 @@ Popup {
         apply(s)
         quiet = false
     }
-    function restart() { musicKey = ""; ambienceKey = ""; inputs = []; history = []; historyOpen = false; skipOn = false; popupModel.clear(); apply(Engine.cinemaStart(storyText, startLine)) }
+    function restart() {
+        startLine = 1
+        musicPlayer.stop(); ambiencePlayer.stop(); videoPlayer.stop()
+        sfx0.stop(); sfx1.stop(); sfx2.stop()
+        musicKey = ""; ambienceKey = ""; inputs = []; history = []
+        historyOpen = false; skipOn = false; skipHold = false; popupModel.clear()
+        apply(Engine.cinemaStart(storyText, startLine))
+    }
     // «назад» (the wheel up, PageUp, a line of the history): the same walk with fewer steps - to that line, as the game rolls back
     function goBack(n) {
         historyOpen = false
@@ -119,7 +156,7 @@ Popup {
     function toggleSkip() {
         skipOn = !skipOn
         if (!skipOn) return
-        if (typing) shown = stop.text.length
+        if (typing) finishTyping()
         readTimer.restart()
     }
     // one step on, remembered for the re-walk
@@ -139,7 +176,9 @@ Popup {
     }
 
     function apply(s) {
+        typer.stop(); holdTimer.stop(); held = false
         stop = s
+        waitIndex = quiet ? (s.waits || []).length : 0
         autoTimer.stop(); choiceTimer.stop(); readTimer.stop()
         // the history: a walk back gives it whole; a step on adds the line now shown
         if (s.log !== undefined) history = s.log.slice()
@@ -205,7 +244,13 @@ Popup {
     function advance() {
         if (historyOpen) { historyOpen = false; return }
         if (!stop.kind || stop.kind === "end" || stop.kind === "choice") return
-        if (typing) { shown = stop.text.length; return }
+        if (held) { resumeSpeech(); return }
+        if (typing) {
+            const wait = (stop.waits || [])[waitIndex]
+            if (wait) { shown = wait.offset; typeStep() }
+            else finishTyping()
+            return
+        }
         videoPlayer.stop()
         next(-1)
     }
@@ -217,7 +262,7 @@ Popup {
     }
     onClosed: {
         musicPlayer.stop(); ambiencePlayer.stop(); videoPlayer.stop(); sfx0.stop(); sfx1.stop(); sfx2.stop()
-        autoTimer.stop(); choiceTimer.stop(); readTimer.stop(); typer.stop()
+        autoTimer.stop(); choiceTimer.stop(); readTimer.stop(); typer.stop(); holdTimer.stop(); held = false
         Music.fadeTo(1)
     }
 
@@ -242,15 +287,9 @@ Popup {
         id: typer
         interval: 22
         repeat: true
-        onTriggered: {
-            if (cv.shown >= (cv.stop.text || "").length) {
-                stop()
-                if (cv.auto || cv.skipping) readTimer.restart()
-                return
-            }
-            cv.shown = Math.min((cv.stop.text || "").length, cv.shown + (cv.skipping ? 40 : 1))
-        }
+        onTriggered: cv.typeStep()
     }
+    Timer { id: holdTimer; repeat: false; onTriggered: cv.resumeSpeech() }
     Timer {                                      // auto mode: time to read, then on
         id: readTimer
         interval: cv.skipping ? 40 : 900 + 28 * (cv.stop.text || "").length
@@ -410,6 +449,7 @@ Popup {
                     lineHeightMode: Text.FixedHeight
                     lineHeight: (fm.height + 2) * cv.sc
                     color: modelData[2] || cv.stop.whatColor || "#ffdd7d"
+                    textFormat: Text.PlainText
                     text: (cv.stop.text || "").substring(0, cv.shown)
                 }
             }
@@ -730,7 +770,7 @@ Popup {
             else if (e.key === Qt.Key_PageUp || e.key === Qt.Key_Left) { cv.stepBack(); e.accepted = true }
             else if (e.key === Qt.Key_Tab) { cv.toggleSkip(); e.accepted = true }
             else if (e.key === Qt.Key_A) { cv.auto = !cv.auto; if (cv.auto && !cv.typing) readTimer.restart(); e.accepted = true }
-            else if (e.key === Qt.Key_Control) { cv.skipHold = true; if (cv.typing) cv.shown = cv.stop.text.length; readTimer.restart(); e.accepted = true }
+            else if (e.key === Qt.Key_Control) { cv.skipHold = true; if (cv.typing) cv.finishTyping(); readTimer.restart(); e.accepted = true }
             else if (e.key >= Qt.Key_1 && e.key <= Qt.Key_9 && cv.stop.kind === "choice") { cv.pick(e.key - Qt.Key_1); e.accepted = true }
             else if (e.key === Qt.Key_Escape) { cv.close(); e.accepted = true }
         }

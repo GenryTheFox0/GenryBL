@@ -1,3 +1,4 @@
+#include "AudioPath.h"
 #include "Compiler.h"
 #include "EsAssets.h"
 #include "Py.h"
@@ -865,8 +866,13 @@ SL compileMusicPlay(const QString& rest, const Ctx& c)
             QStringLiteral("        $ genry_warn_missing_audio(u\"music\", %1)").arg(pyQ(name))};
 }
 
-SL compileMusicFile(const QString& rest, const QString& modId)
+SL compileMusicFile(const QString& rest, const QString& modId, const CompileOptions& opt)
 {
+    if (!opt.legacy) {
+        const AudioPath a = parseAudioPath(rest, opt.audioFiles);
+        SL flags = words(a.options);
+        return {QStringLiteral("    play music ") + pyQ(relModPath(modId, a.file)) + parseAudioOptions(flags, QStringLiteral("2"))};
+    }
     SL w = words(rest);
     const QString opts = parseAudioOptions(w, QStringLiteral("2"));
     return {QStringLiteral("    play music ") + pyQ(relModPath(modId, pyStrip(joinW(w)))) + opts};
@@ -874,9 +880,10 @@ SL compileMusicFile(const QString& rest, const QString& modId)
 
 SL compileAmbience(const QString& rest, const QString& modId, const Ctx& c)
 {
-    SL w = words(rest);
+    const AudioPath file = parseAudioPath(rest, c.opt.audioFiles);
+    SL w = words(c.opt.legacy ? rest : file.options);
     const QString opts = parseAudioOptions(w, QStringLiteral("2"));
-    QString path = pyStrip(joinW(w));
+    QString path = c.opt.legacy ? pyStrip(joinW(w)) : file.file;
     if (path.isEmpty()) return {U("    # ambience command needs a path")};
     // V1: "атмосфера ambience_camp_center_day" is an ES variable, not a file inside the mod
     if (!c.opt.legacy && path.startsWith(QLatin1String("ambience_")) && !path.contains(QLatin1Char('/')) && !path.contains(QLatin1Char('.')))
@@ -891,7 +898,11 @@ SL compileAudioQueue(const QString& channel, const QString& rest, const QString&
     if (p.isEmpty()) return {U("    # queue command needs: item | item | item [fadein 1 loop]")};
     SL last = words(p.last());
     QString opts;
-    if (!last.isEmpty()) {
+    if (!builtinMusic && !c.opt.legacy) {
+        SL flags = words(parseAudioPath(p.last()).options);
+        opts = parseAudioOptions(flags, QString());
+        for (QString& entry : p) entry = parseAudioPath(entry, c.opt.audioFiles).file;
+    } else if (!last.isEmpty()) {
         opts = parseAudioOptions(last, QString());
         p.last() = pyStrip(joinW(last));
     }
@@ -1049,6 +1060,7 @@ SL compileVoicedSay(const QString& rest, const QString& modId, CompileState& st,
         relPath = w[1];
         text = pyStrip(pySplit(rest, 2).value(2));
     }
+    if (!c.opt.legacy) relPath = parseAudioPath(relPath, c.opt.audioFiles).file;
     return {QStringLiteral("    play sound ") + pyQ(relModPath(modId, relPath)), I4 + speakerFor(speaker, st, c.opt) + QLatin1Char(' ') + pyQ(pyStrip(text))};
 }
 
@@ -2354,7 +2366,7 @@ Keyframe parseKeyframe(const QString& rest)
     return k;
 }
 
-SL compileKeyframe(const QString& rest, CompileState& st, const CompileOptions& opt)
+SL compileKeyframe(const QString& rest, const QString& modId, CompileState& st, const CompileOptions& opt)
 {
     const Keyframe k = parseKeyframe(rest);
     QString image = k.image;
@@ -2377,6 +2389,24 @@ SL compileKeyframe(const QString& rest, CompileState& st, const CompileOptions& 
         r << (k.seconds > 0 ? QStringLiteral("        ease %1 ").arg(F2(k.seconds)) : QStringLiteral("        ")) + props.join(QLatin1Char(' '));
     if (r.size() == 1) r[0] = QStringLiteral("    show ") + image;          // nothing to change: an ATL block may not be empty
     rememberSpriteTag(st, image);
+    if (!opt.legacy && !image.contains(QLatin1Char(' '))) {
+        // ES has *exact* images named "us", "dv", "sl", "un" and "mi".
+        // A bare "show us:" picks the opening illustration before Ren'Py
+        // ever looks at the attributes of the sprite currently on screen.
+        // Look up those attributes at run time, also after a jump or a choice.
+        QString base = image;
+        for (auto it = st.spriteAliases.cbegin(); it != st.spriteAliases.cend(); ++it)
+            if (it.value().contains(image)) { base = it.key(); break; }
+        if (T().spritePrefixes.contains(base) && r.size() > 1) {
+            const QString transform = QStringLiteral("%1__genry_move_%2").arg(modId).arg(st.keyTransforms.size());
+            st.keyTransforms << QString() << QStringLiteral("transform %1:").arg(transform);
+            for (const QString& prop : r.mid(1)) st.keyTransforms << prop.mid(4);
+            const QString tag = pyQ(image);
+            return {QStringLiteral("    if renpy.showing(%1):").arg(tag),
+                    QStringLiteral("        $ renpy.show(%1 + (renpy.get_attributes(%2) or ()), tag=%2, at_list=[%3])")
+                        .arg(QStringLiteral("(%1,)").arg(pyQ(base)), tag, transform)};
+        }
+    }
     return r;
 }
 
@@ -2512,7 +2542,7 @@ static QStringList compileLineCore(const QString& line, const QString& modId, Co
         return r;
     }
     if (cmd == QLatin1String("walk")) return compileWalk(rest);
-    if (cmd == QLatin1String("keyframe")) return compileKeyframe(rest, st, opt);
+    if (cmd == QLatin1String("keyframe")) return compileKeyframe(rest, modId, st, opt);
     if (cmd == QLatin1String("bigshow")) return compileBigShow(rest);
     if (cmd == QLatin1String("mirror") || cmd == QLatin1String("mirrorbig") || cmd == QLatin1String("conflictfocus") ||
         cmd == QLatin1String("fullheight")) {
@@ -2645,17 +2675,18 @@ static QStringList compileLineCore(const QString& line, const QString& modId, Co
             r << QStringLiteral("    if persistent.genry_streamer:");
             for (const QString& l : compileMusicPlay(alt, c)) r << QStringLiteral("    ") + l;
             r << QStringLiteral("    else:");
-            for (const QString& l : compileMusicFile(file, modId)) r << QStringLiteral("    ") + l;
+            for (const QString& l : compileMusicFile(file, modId, opt)) r << QStringLiteral("    ") + l;
         } else {
-            r = compileMusicFile(file, modId);
+            r = compileMusicFile(file, modId, opt);
         }
-        if (st.nowPlaying && !opt.legacy && !words(file).isEmpty()) r << QStringLiteral("    $ genry_now_playing(%1)").arg(pyUQ(trackTitle(words(file).value(0))));
+        if (st.nowPlaying && !opt.legacy && !words(file).isEmpty()) r << QStringLiteral("    $ genry_now_playing(%1)").arg(pyUQ(trackTitle(parseAudioPath(file).file)));
         return r;
     }
     if (cmd == QLatin1String("musicqueue")) return compileAudioQueue(QStringLiteral("music"), rest, modId, true, c);
     if (cmd == QLatin1String("soundqueue")) return compileAudioQueue(QStringLiteral("sound"), rest, modId, false, c);
     if (cmd == QLatin1String("sound") || cmd == QLatin1String("voice")) return compileSoundExpr(rest, c);
-    if (cmd == QLatin1String("soundfile") || cmd == QLatin1String("voicefile")) return {QStringLiteral("    play sound ") + pyQ(relModPath(modId, rest))};
+    if (cmd == QLatin1String("soundfile") || cmd == QLatin1String("voicefile"))
+        return {QStringLiteral("    play sound ") + pyQ(relModPath(modId, opt.legacy ? rest : parseAudioPath(rest, opt.audioFiles).file))};
     if (cmd == QLatin1String("voicedsay")) return compileVoicedSay(rest, modId, st, c);
     if (cmd == QLatin1String("punchedsay")) return compilePunchedSay(rest, st, c);
     if (cmd == QLatin1String("ambience")) return compileAmbience(rest, modId, c);
@@ -2707,8 +2738,9 @@ static QStringList compileLineCore(const QString& line, const QString& modId, Co
     if (cmd == QLatin1String("hideall")) {
         SL r;
         for (const char* t : {"dv", "un", "sl", "mi", "us", "mt", "el", "sh", "mz", "uv", "cs", "genry", "scar"}) {
-            // V1: «scar» is no image of the game - ES lint flags hiding it
-            if (!opt.legacy && QLatin1String(t) == QLatin1String("scar")) continue;
+            // The clean game defines neither of these optional character tags.
+            if (!opt.legacy && (QLatin1String(t) == QLatin1String("scar") || QLatin1String(t) == QLatin1String("genry"))
+                && !st.activeSpriteTags.contains(QLatin1String(t))) continue;
             r << QStringLiteral("    hide ") + U(t);
         }
         if (!opt.legacy) {      // V2.1.4: the full-height / mirrored ones under their other names, and the author's own characters
@@ -2814,25 +2846,28 @@ static QStringList compileLineCore(const QString& line, const QString& modId, Co
                          .arg(pyQ(z->id), pyQ(c.lab(p.target)), chibi, pyUQ(z->title))
                          .arg(z->x1).arg(z->y1).arg(z->x2).arg(z->y2).arg(z->cx).arg(z->cy);
         }
-        SL r{QStringLiteral("    window hide"), QStringLiteral("    $ _genry_map = [%1]").arg(items.join(QStringLiteral(", ")))};
+        // Pass the actual places to the screen. A temporary store variable
+        // is not available during screen prediction or independent validation.
+        if (items.isEmpty()) return {U("    # карта: нет знакомых мест")};
+        const QString places=QStringLiteral("[%1]").arg(items.join(QStringLiteral(", ")));
+        SL r{QStringLiteral("    window hide")};
         if (m.tour) {
             // ES day 2's walk-around list: a visited place goes out; all visited -> «готово» (or the list starts over)
             QStringList ids;
             for (const MapEntry& p : m.places) if (!p.zone.isEmpty()) ids << p.zone;
             const QString seen = c.sys(QStringLiteral("map_seen"));
             const QString key = pyQ(ids.join(QLatin1Char(',')));
-            r << QStringLiteral("    $ _genry_map = [genry_z for genry_z in _genry_map if genry_z[0] not in %1.get(%2, [])]").arg(seen, key);
-            r << QStringLiteral("    if not _genry_map:");
+            const QString remaining = QStringLiteral("genry_map_available(%1, %2.get(%3, []))").arg(places, seen, key);
+            r << QStringLiteral("    if not %1:").arg(remaining);
             if (!m.done.isEmpty()) r << QStringLiteral("        jump ") + c.lab(m.done);
-            else r << QStringLiteral("        $ %1[%2] = []").arg(seen, key)
-                   << QStringLiteral("        $ _genry_map = [%1]").arg(items.join(QStringLiteral(", ")));
+            else r << QStringLiteral("        $ %1[%2] = []").arg(seen, key);
             r << QStringLiteral("    scene expression genry_map_pic(\"bgpic\")") << QStringLiteral("    $ renpy.transition(dissolve)")
-              << QStringLiteral("    call screen genry_camp_map(_genry_map)")
+              << QStringLiteral("    call screen genry_camp_map(%1)").arg(remaining)
               << QStringLiteral("    $ %1.setdefault(%2, []).append(_return[0])").arg(seen, key);
         } else {
-            // the map itself under the places: the way into a place dissolves from the map, not the scene before it
+            // The map stays underneath the transition into the selected place.
             r << QStringLiteral("    scene expression genry_map_pic(\"bgpic\")") << QStringLiteral("    $ renpy.transition(dissolve)")
-              << QStringLiteral("    call screen genry_camp_map(_genry_map)");
+              << QStringLiteral("    call screen genry_camp_map(%1)").arg(places);
         }
         r << QStringLiteral("    jump expression _return[1]");
         return r;
@@ -3674,14 +3709,19 @@ QString rightAudioKind(const QString& line, const CompileOptions& opt, QString* 
                                      QStringLiteral("musicfile"), QStringLiteral("soundfile")};
     if (!audio.contains(cmd)) return line;
     const QString rest = pyStrip(s.mid(first.size()));
-    const QString name = firstWord(rest);
+    const AudioPath arg = parseAudioPath(rest, opt.audioFiles);
+    const bool projectFile = arg.file.startsWith(QLatin1String("audio/"));
+    const QString name = projectFile ? arg.file : firstWord(rest);
     if (name.isEmpty()) return line;
-    const QString tail = rest.mid(name.size());          // «fadein 2», «once»… stay as they were
+    const QString tail = projectFile ? (arg.options.isEmpty() ? QString() : QLatin1Char(' ') + arg.options)
+                                         + (arg.extra.isEmpty() ? QString() : QLatin1Char(' ') + arg.extra)
+                                     : rest.mid(name.size());
     QString is;                                          // what the name really is
     const bool file = name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('.'));
     if (file) {
         if (!name.startsWith(QLatin1String("audio/"))) return line;         // the game's own paths: as written
-        is = opt.audioKinds.value(QFileInfo(name).fileName());
+        is = opt.audioKinds.value(name.mid(6));
+        if (is.isEmpty() && name.count(QLatin1Char('/')) == 1) is = opt.audioKinds.value(QFileInfo(name).fileName());
         if (is == QLatin1String("voice")) is = QStringLiteral("sfx");
         if (is.isEmpty()) is = cmd == QLatin1String("music") || cmd == QLatin1String("musicfile") ? QStringLiteral("music")
                              : cmd == QLatin1String("ambience") ? QStringLiteral("ambience") : QStringLiteral("sfx");
@@ -5409,6 +5449,7 @@ QString compileStory(const ModMeta& meta, const QStringList& bodyRaw, const Comp
             for (int i = int(decl.size()) - 1; i >= 0; --i) out.insert(declareAt, decl[i]);
         }
     }
+    out << st.keyTransforms;
     return out.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 

@@ -19,6 +19,13 @@ namespace gb {
 
 class EsAssets;
 
+struct CinemaSpeech {
+    QString text;
+    struct Wait { int offset; int milliseconds; }; // UTF-16 position, -1 waits for a click
+    QVector<Wait> waits;
+};
+CinemaSpeech cinemaSpeech(const QString& source);
+
 struct CinemaStop {
     enum Kind { Say, Choice, Note, Card, Timed, Video, End };
     // End: how the mod ended - «конецигры», «конецсцены», fell off (a scene over with no way on, the story over),
@@ -52,7 +59,7 @@ SceneState glideScene(SceneState st, const QVector<SpriteShow>& from, const QHas
 
 class Cinema {
 public:
-    void load(const QString& storyText, const EsAssets* es);
+    void load(const QString& storyText, const EsAssets* es, const CompileOptions& options = {});
     CinemaStop start(int line);             // from this story line (<= the first scene: the mod's very start)
     CinemaStop next(int option = -1);       // after a click / the option picked (-1 on a Choice = its timer ran out)
     int steps() const { return m_steps; }
@@ -111,6 +118,7 @@ private:
     int m_resume = -1;                        // where the story goes on after a choice
     // «выбор» (Выбор 2.0): the options on screen, the branches being walked, the «по кругу» menus' asked options
     QVector<ChoiceOpt> m_opts;
+    QSet<QString> m_audioFiles;
     int m_choiceLine = -1, m_choiceAfter = 0;
     bool m_choiceLoop = false;
     CinemaStop m_choiceStop;

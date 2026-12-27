@@ -1,4 +1,5 @@
 // GenryBL V1 - «кино-режим» (see Cinema.h).
+#include "AudioPath.h"
 #include "Cinema.h"
 
 #include <cmath>
@@ -12,6 +13,28 @@
 #include <QRegularExpression>
 
 namespace gb {
+
+CinemaSpeech cinemaSpeech(const QString& source)
+{
+    CinemaSpeech line;
+    static const QRegularExpression tag(QStringLiteral("\\{\\{|\\{([^{}]*)\\}"));
+    static const QRegularExpression timed(QStringLiteral("^w=((?:[0-9]+\\.?[0-9]*|\\.[0-9]+))$"));
+    qsizetype start = 0;
+    for (auto it = tag.globalMatch(source); it.hasNext();) {
+        const auto m = it.next();
+        line.text += source.mid(start, m.capturedStart() - start);
+        start = m.capturedEnd();
+        const QString value = m.captured(1);
+        if (m.captured() == QLatin1String("{{")) line.text += QLatin1Char('{');
+        else if (value == QLatin1String("w")) line.waits.append({int(line.text.size()), -1});
+        else if (auto t = timed.match(value); t.hasMatch()) {
+            const double seconds = t.captured(1).toDouble();
+            if (seconds > 0) line.waits.append({int(line.text.size()), qRound(qMin(seconds, 2147483.) * 1000.)});
+        }
+    }
+    line.text += source.mid(start);
+    return line;
+}
 
 namespace {
 
@@ -206,13 +229,16 @@ void Cinema::enterOption(const ChoiceOpt& o)
     m_pc = o.from;
 }
 
-void Cinema::load(const QString& storyText, const EsAssets* es)
+void Cinema::load(const QString& storyText, const EsAssets* es, const CompileOptions& options)
 {
+    m_audioFiles = options.audioFiles;
     m_es = es;
     const QStringList src = pySplitLines(stripBom(storyText));
     m_modId = parseMeta(src, nullptr).modId;
     m_srcOf.clear();
     m_lines = expandScreenplay(src, &m_srcOf);
+    if (!options.audioFiles.isEmpty() || !options.audioKinds.isEmpty() || !options.esMusic.isEmpty())
+        for (auto& line : m_lines) line = rightAudioKind(line, options);
     m_labels.clear();
     m_prefix.clear();
     m_vars.clear();
@@ -319,6 +345,8 @@ bool Cinema::jumpTo(const QString& scene, QString* note, bool keepBranches)
 
 CinemaStop Cinema::start(int line)
 {
+    m_pageStop = CinemaStop();
+    m_page = 0;
     m_path.clear();
     m_lastSprites.clear();
     m_lastPathLen = -1;
@@ -572,18 +600,19 @@ void Cinema::absorb(const QString& s)
         }
         m_music = audio(id, m_es ? m_es->music : none);
     } else if (cmd == QLatin1String("musicfile")) {
-        m_music = audio(w.value(0), none);
+        m_music = audio(parseAudioPath(rest, m_audioFiles).file, none);
     } else if (cmd == QLatin1String("stopmusic")) {
         m_music.clear();
     } else if (cmd == QLatin1String("stopallaudio")) {
         m_music.clear();
         m_ambience.clear();
     } else if (cmd == QLatin1String("ambience")) {
-        m_ambience = audio(w.value(0), m_es ? m_es->ambience : none);
+        m_ambience = audio(parseAudioPath(rest, m_audioFiles).file, m_es ? m_es->ambience : none);
     } else if (cmd == QLatin1String("stopambience")) {
         m_ambience.clear();
     } else if (cmd == QLatin1String("sound") || cmd == QLatin1String("soundfile") || cmd == QLatin1String("voice") || cmd == QLatin1String("voicefile")) {
-        const QString a = audio(w.value(0), m_es ? m_es->sounds : none);
+        const bool file = cmd.endsWith(QLatin1String("file")) || rest.contains(QLatin1String("audio/"));
+        const QString a = audio(file ? parseAudioPath(rest, m_audioFiles).file : w.value(0), m_es ? m_es->sounds : none);
         if (!a.isEmpty()) m_sounds << a;
     } else if (cmd == QLatin1String("shake")) {
         m_moment = QStringLiteral("shake");
@@ -753,7 +782,7 @@ CinemaStop Cinema::run()
             m_path << raw;
             if (cmd == QLatin1String("voicedsay")) {
                 const QStringList p = fieldsOf(rest);
-                const QString v = p.size() >= 3 ? p[1] : pySplit(rest).value(1);
+                const QString v = parseAudioPath(p.size() >= 3 ? p[1] : pySplit(rest).value(1), m_audioFiles).file;
                 if (!v.isEmpty()) m_sounds << (v.contains(QLatin1Char('/')) || v.contains(QLatin1Char('.')) ? v : (m_es ? m_es->sounds.value(v) : QString()));
                 m_sounds.removeAll(QString());
             }
